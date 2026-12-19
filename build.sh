@@ -5,15 +5,17 @@
 # Ensure the script exits on error
 set -e
 
-# Ensure toolchain runtime libraries are present (ld.lld needs libxml2.so.2)
-if ! ldconfig -p 2>/dev/null | grep -q "libxml2.so.2"; then
-    mkdir -p "$HOME/toolchain-libs"
-    if curl -fsSL -o /tmp/libxml2.deb \
-        "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxml2/libxml2_2.9.13+dfsg-1ubuntu0.14_amd64.deb"; then
-        dpkg-deb -x /tmp/libxml2.deb "$HOME/toolchain-libs"
-        export LD_LIBRARY_PATH="$HOME/toolchain-libs/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    fi
-fi
+# Ensure toolchain runtime libraries are present (ZyC ld.lld needs libxml2.so.2,
+# libicuuc.so.70, libtinfo.so.5 which are not installed on newer Ubuntu runners)
+mkdir -p "$HOME/toolchain-libs"
+for deb in \
+    "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxml2/libxml2_2.9.13+dfsg-1ubuntu0.14_amd64.deb" \
+    "https://archive.ubuntu.com/ubuntu/pool/main/i/icu/libicu70_70.1-2ubuntu1.2_amd64.deb" \
+    "https://security.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2ubuntu0.3_amd64.deb"; do
+    f="/tmp/$(basename "$deb")"
+    curl -fsSL -o "$f" "$deb" && dpkg-deb -x "$f" "$HOME/toolchain-libs" || true
+done
+export LD_LIBRARY_PATH="$HOME/toolchain-libs/usr/lib/x86_64-linux-gnu:$HOME/toolchain-libs/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 TOOLCHAIN_PATH=$HOME/zyc-clang/bin
 GIT_COMMIT_ID=$(git rev-parse --short=8 HEAD)
