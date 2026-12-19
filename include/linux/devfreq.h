@@ -240,6 +240,7 @@ extern void devm_devfreq_unregister_notifier(struct device *dev,
 				unsigned int list);
 extern struct devfreq *devfreq_get_devfreq_by_phandle(struct device *dev,
 						int index);
+extern struct devfreq *devfreq_get_devfreq_by_name(const char *name);
 
 #if IS_ENABLED(CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND)
 /**
@@ -395,6 +396,11 @@ static inline void devm_devfreq_unregister_notifier(struct device *dev,
 
 static inline struct devfreq *devfreq_get_devfreq_by_phandle(struct device *dev,
 							int index)
+{
+	return ERR_PTR(-ENODEV);
+}
+
+static inline struct devfreq *devfreq_get_devfreq_by_name(const char *name)
 {
 	return ERR_PTR(-ENODEV);
 }

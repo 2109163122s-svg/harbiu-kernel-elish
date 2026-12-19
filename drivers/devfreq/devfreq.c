@@ -845,6 +845,38 @@ struct devfreq *devfreq_get_devfreq_by_phandle(struct device *dev, int index)
 EXPORT_SYMBOL_GPL(devfreq_get_devfreq_by_phandle);
 
 /**
+ * devfreq_get_devfreq_by_name - Get the devfreq device by name
+ * @name: device name (or DT compatible / node name of the parent device)
+ *
+ * return the instance of devfreq device, or ERR_PTR(-ENODEV)
+ */
+struct devfreq *devfreq_get_devfreq_by_name(const char *name)
+{
+	struct devfreq *devfreq;
+
+	if (!name)
+		return ERR_PTR(-EINVAL);
+
+	mutex_lock(&devfreq_list_lock);
+	list_for_each_entry(devfreq, &devfreq_list, node) {
+		if (!strcmp(dev_name(&devfreq->dev), name)) {
+			mutex_unlock(&devfreq_list_lock);
+			return devfreq;
+		}
+		if (devfreq->dev.parent && devfreq->dev.parent->of_node &&
+		    (of_device_is_compatible(devfreq->dev.parent->of_node, name) ||
+		     !strcmp(devfreq->dev.parent->of_node->name, name))) {
+			mutex_unlock(&devfreq_list_lock);
+			return devfreq;
+		}
+	}
+	mutex_unlock(&devfreq_list_lock);
+
+	return ERR_PTR(-ENODEV);
+}
+EXPORT_SYMBOL_GPL(devfreq_get_devfreq_by_name);
+
+/**
  * devm_devfreq_remove_device() - Resource-managed devfreq_remove_device()
  * @dev:	the device to add devfreq feature.
  * @devfreq:	the devfreq instance to be removed
