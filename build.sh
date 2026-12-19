@@ -10,8 +10,7 @@ set -e
 mkdir -p "$HOME/toolchain-libs"
 for deb in \
     "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxml2/libxml2_2.9.13+dfsg-1ubuntu0.14_amd64.deb" \
-    "https://archive.ubuntu.com/ubuntu/pool/main/i/icu/libicu70_70.1-2ubuntu1.2_amd64.deb" \
-    "https://security.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2ubuntu0.3_amd64.deb"; do
+    "https://archive.ubuntu.com/ubuntu/pool/main/i/icu/libicu70_70.1-2ubuntu1.2_amd64.deb"; do
     f="/tmp/$(basename "$deb")"
     curl -fsSL -o "$f" "$deb" && dpkg-deb -x "$f" "$HOME/toolchain-libs" || true
 done

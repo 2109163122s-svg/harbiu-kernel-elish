@@ -267,7 +267,7 @@ void rekernel_report(int reporttype, int type, pid_t src_pid, struct task_struct
 	}
 #endif /* CONFIG_REKERNEL_NETWORK */
 
-	if (!frozen_task_group(dst))
+	if (!rekernel_frozen_task_group(dst))
 		return;
 
 	if (task_uid(src).val == task_uid(dst).val)

@@ -22,7 +22,7 @@ enum binder_type {
 static inline bool jobctl_frozen(struct task_struct* task) {
 	return ((task->jobctl & JOBCTL_TRAP_FREEZE) != 0);
 }
-static inline bool frozen_task_group(struct task_struct* task) {
+static inline bool rekernel_frozen_task_group(struct task_struct* task) {
 	return (jobctl_frozen(task) || cgroup_freezing(task));
 }
 

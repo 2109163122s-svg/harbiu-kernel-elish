@@ -1285,13 +1285,14 @@ int do_send_sig_info(int sig, struct siginfo *info, struct task_struct *p,
 {
 	unsigned long flags;
 	int ret = -ESRCH;
+#ifdef CONFIG_MILLET
+	struct millet_data data;
+#endif
 #ifdef CONFIG_REKERNEL
 	if (sig == SIGKILL || sig == SIGTERM || sig == SIGABRT || sig == SIGQUIT)
 		rekernel_report(SIGNAL, sig, task_tgid_nr(current), current, task_tgid_nr(p), p, false, NULL);
 #endif /* CONFIG_REKERNEL */
 #ifdef CONFIG_MILLET
-	struct millet_data data;
-
 	if (sig == SIGKILL
 		|| sig == SIGTERM
 		|| sig == SIGABRT
