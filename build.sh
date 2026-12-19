@@ -7,11 +7,12 @@ set -e
 
 # Ensure toolchain runtime libraries are present (ld.lld needs libxml2.so.2)
 if ! ldconfig -p 2>/dev/null | grep -q "libxml2.so.2"; then
-    sudo apt-get update -qq || true
-    sudo apt-get install -y -qq libxml2 || true
-fi
-if ! ldconfig -p 2>/dev/null | grep -q "libtinfo.so.5"; then
-    sudo apt-get install -y -qq libtinfo5 || true
+    mkdir -p "$HOME/toolchain-libs"
+    if curl -fsSL -o /tmp/libxml2.deb \
+        "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxml2/libxml2_2.9.13+dfsg-1ubuntu0.14_amd64.deb"; then
+        dpkg-deb -x /tmp/libxml2.deb "$HOME/toolchain-libs"
+        export LD_LIBRARY_PATH="$HOME/toolchain-libs/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    fi
 fi
 
 TOOLCHAIN_PATH=$HOME/zyc-clang/bin
