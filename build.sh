@@ -125,8 +125,39 @@ echo "Cleaning..."
 rm -rf out/
 rm -rf anykernel/
 
-echo "Clone AnyKernel3 for packing kernel (repo: https://github.com/AstideLabs/AnyKernel3)"
-git clone https://github.com/AstideLabs/AnyKernel3 -b master --single-branch --depth=1 anykernel
+echo "Clone AnyKernel3 for packing kernel (repo: https://github.com/osm0sis/AnyKernel3)"
+git clone https://github.com/osm0sis/AnyKernel3 -b master --single-branch --depth=1 anykernel
+cat > anykernel/anykernel.sh <<'AK3EOF'
+### AnyKernel3 Ramdisk Mod Script
+## osm0sis @ xda-developers
+
+properties() { '
+kernel.string=Harbiu Kernel elish (BORE + perfmgr + ReKernel)
+device.name1=elish
+do.devicecheck=0
+do.modules=0
+do.systemless=1
+do.cleanup=1
+do.cleanuponabort=0
+'; } # end properties
+
+block=boot;
+is_slot_device=1;
+ramdisk_compression=auto;
+
+. tools/ak3-core.sh;
+
+set_perm_recursive 0 0 755 644 $ramdisk/*;
+set_perm_recursive 0 0 750 750 $ramdisk/init* $ramdisk/sbin;
+
+dump_boot;
+
+if [ -d $ramdisk/overlay ]; then
+	rm -rf $ramdisk/overlay;
+fi;
+
+write_boot;
+AK3EOF
 
 # ------------- Building for AOSP -------------
 
@@ -204,6 +235,9 @@ cd ..
 
 
 echo "Build for AOSP finished."
+
+# Only build AOSP variant (skip MIUI build to save CI time)
+exit 0
 
 # ------------- End of Building for AOSP -------------
 #  If you don't need AOSP you can comment out the above block [Building for AOSP]
