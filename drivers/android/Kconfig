@@ -68,6 +68,15 @@ config BINDER_OPT
 	help
 	  Mark important binder calls from ui thread.
 
+config BINDER_PRIO
+	bool "Xiaomi binder prio extension"
+	depends on ANDROID_BINDER_IPC && ANDROID_VENDOR_HOOKS
+	default n
+	help
+	  Xiaomi binder priority extension: keeps SurfaceFlinger / MIUI
+	  home render threads at RT priority for synchronous transactions
+	  via android_vh_binder_set_priority / android_vh_binder_trans.
+
 endif # if ANDROID
 
 endmenu

@@ -29,6 +29,8 @@
 
 /* Search max. number of dirty segments to select a victim segment */
 #define DEF_MAX_VICTIM_SEARCH 4096 /* covers 8GB */
+#define MAX_GC_COUNT		64 /* max # of recycle section once */
+#define TOPLIMIT_FREE_SEGMENT(sbi)	(reserved_segments(sbi) * 4)
 
 struct f2fs_gc_kthread {
 	struct task_struct *f2fs_gc_task;
@@ -157,6 +159,36 @@ static inline void decrease_sleep_time(struct f2fs_gc_kthread *gc_th,
 		*wait = min_time;
 	else
 		*wait -= min_time;
+}
+
+static inline void calculate_sleep_time(struct f2fs_sb_info *sbi,
+			struct f2fs_gc_kthread *gc_th, unsigned int *wait)
+{
+	unsigned int free = free_user_blocks(sbi) >> sbi->log_blocks_per_seg;
+	unsigned int wait_time = gc_th->min_sleep_time;
+
+	if (wait == NULL)
+		return;
+
+	if (free > TOPLIMIT_FREE_SEGMENT(sbi))
+		wait_time = gc_th->max_sleep_time;
+	else
+		wait_time += (unsigned int)div_u64(
+			(gc_th->max_sleep_time - gc_th->min_sleep_time) * free,
+			TOPLIMIT_FREE_SEGMENT(sbi));
+
+	*wait = wait_time;
+}
+
+static inline unsigned int get_gc_count(struct f2fs_sb_info *sbi)
+{
+	block_t invalid_user_blocks = sbi->user_block_count -
+			written_block_count(sbi) - free_user_blocks(sbi);
+	unsigned int gc_count = (unsigned int)div_u64(
+			MAX_GC_COUNT * invalid_user_blocks,
+			sbi->user_block_count);
+
+	return gc_count ? gc_count : 1;
 }
 
 static inline bool has_enough_invalid_blocks(struct f2fs_sb_info *sbi)

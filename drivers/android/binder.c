@@ -87,6 +87,8 @@
 #include <uapi/linux/android/binderfs.h>
 #include <uapi/linux/sched/types.h>
 
+#include <trace/hooks/binder.h>
+
 #include <asm/cacheflush.h>
 
 #include "binder_alloc.h"
@@ -1086,6 +1088,7 @@ static void binder_wakeup_poll_threads_ilocked(struct binder_proc *proc,
 				(current->prio < DEFAULT_PRIO))
 				thread->task->low_latency = true;
 #endif
+			trace_android_vh_binder_wakeup_ilocked(thread->task, sync, proc);
 			if (sync)
 				wake_up_interruptible_sync(&thread->wait);
 			else
@@ -1151,6 +1154,7 @@ static void binder_wakeup_thread_ilocked(struct binder_proc *proc,
 			(current->prio < DEFAULT_PRIO))
 			thread->task->low_latency = true;
 #endif
+		trace_android_vh_binder_wakeup_ilocked(thread->task, sync, proc);
 		if (sync)
 			wake_up_interruptible_sync(&thread->wait);
 		else
@@ -1219,6 +1223,11 @@ static void binder_do_set_priority(struct task_struct *task,
 	int priority; /* user-space prio value */
 	bool has_cap_nice;
 	unsigned int policy = desired.sched_policy;
+	bool skip = false;
+
+	trace_android_vh_binder_priority_skip(task, &skip);
+	if (skip)
+		return;
 
 	if (task->policy == policy && task->normal_prio == desired.prio)
 		return;
@@ -1339,6 +1348,7 @@ static void binder_transaction_priority(struct task_struct *task,
 	}
 
 	binder_set_priority(task, desired_prio);
+	trace_android_vh_binder_set_priority(t, task);
 
 #ifdef CONFIG_MI_SCHED
 	mi_binder_set_vip_hook(t, task);
@@ -1827,6 +1837,8 @@ retry:
 		     "%d new ref %d desc %d for node %d\n",
 		      proc->pid, new_ref->data.debug_id, new_ref->data.desc,
 		      node->debug_id);
+	trace_android_vh_binder_new_ref(proc->tsk, new_ref->data.desc,
+					new_ref->node->debug_id);
 	binder_node_unlock(node);
 	return new_ref;
 }
@@ -1997,6 +2009,8 @@ err_no_ref:
  */
 static void binder_free_ref(struct binder_ref *ref)
 {
+	trace_android_vh_binder_del_ref(ref->proc ? ref->proc->tsk : 0,
+					ref->data.desc);
 	if (ref->node)
 		binder_free_node(ref->node);
 	kfree(ref->death);
@@ -3178,6 +3192,9 @@ static int binder_proc_transaction(struct binder_transaction *t,
 	if (!thread && !pending_async)
 		thread = binder_select_thread_ilocked(proc);
 
+	trace_android_vh_binder_proc_transaction(current, proc->tsk,
+		thread ? thread->task : 0, node->debug_id, t->code, pending_async);
+
 	if (thread) {
 #ifdef CONFIG_BINDER_OPT
 		if (!oneway)
@@ -3370,6 +3387,7 @@ static void binder_transaction(struct binder_proc *proc,
 		target_proc = target_thread->proc;
 		target_proc->tmp_ref++;
 		binder_inner_proc_unlock(target_thread->proc);
+		trace_android_vh_binder_reply(target_proc, proc, thread, tr);
 
 #ifdef CONFIG_MILLET
 		if (target_proc
@@ -3457,6 +3475,7 @@ static void binder_transaction(struct binder_proc *proc,
 		}
 #endif
 
+		trace_android_vh_binder_trans(target_proc, proc, thread, tr);
 		if (security_binder_transaction(proc->cred,
 						target_proc->cred) < 0) {
 			return_error = BR_FAILED_REPLY;
@@ -3537,6 +3556,7 @@ static void binder_transaction(struct binder_proc *proc,
 	}
 	binder_stats_created(BINDER_STAT_TRANSACTION);
 	spin_lock_init(&t->lock);
+	trace_android_vh_binder_transaction_init(t);
 
 	tcomplete = kzalloc(sizeof(*tcomplete), GFP_KERNEL);
 	if (tcomplete == NULL) {
@@ -3923,6 +3943,7 @@ static void binder_transaction(struct binder_proc *proc,
 #ifdef CONFIG_MI_SCHED
 		mi_binder_restore_vip_hook(in_reply_to, current);
 #endif
+		trace_android_vh_binder_restore_priority(in_reply_to, current);
 
 		binder_restore_priority(current, in_reply_to->saved_priority);
 		binder_free_transaction(in_reply_to);
@@ -4045,6 +4066,7 @@ err_invalid_target_handle:
 #ifdef CONFIG_MI_SCHED
 		mi_binder_restore_vip_hook(in_reply_to, current);
 #endif
+		trace_android_vh_binder_restore_priority(in_reply_to, current);
 		binder_restore_priority(current, in_reply_to->saved_priority);
 		thread->return_error.cmd = BR_TRANSACTION_COMPLETE;
 		binder_enqueue_thread_work(thread, &thread->return_error.work);
@@ -4608,6 +4630,7 @@ static int binder_wait_for_work(struct binder_thread *thread,
 			list_add(&thread->waiting_thread_node,
 				 &proc->waiting_threads);
 		binder_inner_proc_unlock(proc);
+		trace_android_vh_binder_wait_for_work(do_proc_work, thread, proc);
 		schedule();
 		binder_inner_proc_lock(proc);
 		list_del_init(&thread->waiting_thread_node);
@@ -4672,6 +4695,7 @@ retry:
 #ifdef CONFIG_MI_SCHED
 		mi_binder_restore_vip_hook(NULL, current);
 #endif
+		trace_android_vh_binder_restore_priority(NULL, current);
 		binder_restore_priority(current, proc->default_priority);
 	}
 
@@ -5926,6 +5950,8 @@ static int binder_open(struct inode *nodp, struct file *filp)
 	hlist_add_head(&proc->proc_node, &binder_procs);
 	mutex_unlock(&binder_procs_lock);
 
+	trace_android_vh_binder_preset(&binder_procs, &binder_procs_lock);
+
 	if (binder_debugfs_dir_entry_proc) {
 		char strbuf[11];
 
@@ -6425,6 +6451,7 @@ static void print_binder_transaction_ilocked(struct seq_file *m,
 	struct binder_buffer *buffer = t->buffer;
 
 	spin_lock(&t->lock);
+	trace_android_vh_binder_print_transaction_info(m, proc, prefix, t);
 	to_proc = t->to_proc;
 	seq_printf(m,
 		   "%s %d: %pK from %d:%d to %d:%d code %x flags %x pri %d:%d r%d",
@@ -7274,3 +7301,130 @@ struct task_struct *binder_buff_owner(struct binder_alloc *alloc)
 #include "binder_trace.h"
 
 MODULE_LICENSE("GPL v2");
+
+
+#ifdef CONFIG_BINDER_PRIO
+/*
+ * Xiaomi binder priority extension (binder_prio).
+ * Ported from Xiaomi Pad 6 (pipa) drivers/staging/binder_prio/binder_prio.c
+ * (and the late_initcall layout used by the Voyager elish kernel).
+ * Keeps SurfaceFlinger / MIUI home render threads at RT priority for
+ * synchronous transactions.
+ */
+static const char * const binder_prio_task_name[] = {
+	"com.miui.home",
+	"ndroid.systemui",
+	"surfaceflinger",
+};
+static const char *binder_prio_cameraserver = "cameraserver";
+static const char *binder_prio_renderthread = "RenderThread";
+static const char *binder_prio_passblur = "passBlur";
+
+static bool binder_prio_set_rt_task(struct binder_transaction *t)
+{
+	int i;
+
+	if (!t || !t->from || !t->from->task || !t->to_proc || !t->to_proc->tsk)
+		return false;
+
+	if (t->flags & TF_ONE_WAY)
+		return false;
+
+	if (!is_rt_policy(t->from->task->policy))
+		return false;
+
+	if ((strncmp(t->from->task->group_leader->comm,
+		     binder_prio_task_name[0],
+		     strlen(binder_prio_task_name[0])) == 0) &&
+	    (strncmp(t->from->task->comm, binder_prio_renderthread,
+		     strlen(binder_prio_renderthread)) == 0) &&
+	    (strncmp(t->to_proc->tsk->comm, binder_prio_task_name[2],
+		     strlen(binder_prio_task_name[2])) == 0))
+		return true;
+
+	if ((strncmp(t->from->task->group_leader->comm,
+		     binder_prio_task_name[2],
+		     strlen(binder_prio_task_name[2])) == 0) &&
+	    (strncmp(t->from->task->comm, binder_prio_passblur,
+		     strlen(binder_prio_passblur)) == 0))
+		return true;
+
+	if (t->from->task->pid == t->from->task->tgid) {
+		for (i = 0; i < ARRAY_SIZE(binder_prio_task_name); i++) {
+			if (strncmp(t->from->task->comm,
+				    binder_prio_task_name[i],
+				    strlen(binder_prio_task_name[i])) == 0)
+				return true;
+		}
+		return false;
+	}
+	return false;
+}
+
+static bool binder_prio_is_cameraserver_rt_task(struct binder_transaction *t)
+{
+	if (t && t->from && t->from->task && (!(t->flags & TF_ONE_WAY)) &&
+	    is_rt_policy(t->from->task->policy)) {
+		struct task_struct *main_task = t->from->task->group_leader;
+
+		if (strncmp(main_task->comm, binder_prio_cameraserver,
+			    strlen(binder_prio_cameraserver)) == 0)
+			return true;
+	}
+	return false;
+}
+
+static void extend_surfacefinger_binder_set_priority_handler(void *data,
+	struct binder_transaction *t, struct task_struct *task)
+{
+	struct sched_param params;
+	struct binder_priority desired;
+	unsigned int policy;
+	struct binder_node *target_node;
+
+	if (!t || !t->buffer || !t->buffer->target_node || !task)
+		return;
+	target_node = t->buffer->target_node;
+
+	desired.prio = target_node->min_priority;
+	desired.sched_policy = target_node->sched_policy;
+	policy = desired.sched_policy;
+	if (binder_prio_set_rt_task(t) ||
+	    binder_prio_is_cameraserver_rt_task(t)) {
+		desired.sched_policy = SCHED_FIFO;
+		desired.prio = 98;
+		policy = desired.sched_policy;
+	}
+	if (is_rt_policy(policy) && task->policy != policy) {
+		params.sched_priority = to_userspace_prio(policy, desired.prio);
+		sched_setscheduler_nocheck(task,
+			policy | SCHED_RESET_ON_FORK, &params);
+	}
+}
+
+static void extend_surfacefinger_binder_trans_handler(void *data,
+	struct binder_proc *target_proc, struct binder_proc *proc,
+	struct binder_thread *thread, struct binder_transaction_data *tr)
+{
+	if (target_proc && target_proc->tsk &&
+	    strncmp(target_proc->tsk->comm, "surfaceflinger",
+		    strlen("surfaceflinger")) == 0) {
+		if (thread && proc && tr && thread->transaction_stack &&
+		    (!(thread->transaction_stack->flags & TF_ONE_WAY))) {
+			target_proc->default_priority.sched_policy = SCHED_FIFO;
+			target_proc->default_priority.prio = 98;
+		}
+	}
+}
+
+static int __init binder_prio_init(void)
+{
+	pr_info("binder: binder_prio: module init!\n");
+	register_trace_android_vh_binder_set_priority(
+		extend_surfacefinger_binder_set_priority_handler, NULL);
+	register_trace_android_vh_binder_trans(
+		extend_surfacefinger_binder_trans_handler, NULL);
+	return 0;
+}
+late_initcall(binder_prio_init);
+#endif /* CONFIG_BINDER_PRIO */
