@@ -5,6 +5,15 @@
 # Ensure the script exits on error
 set -e
 
+# Ensure toolchain runtime libraries are present (ld.lld needs libxml2.so.2)
+if ! ldconfig -p 2>/dev/null | grep -q "libxml2.so.2"; then
+    sudo apt-get update -qq || true
+    sudo apt-get install -y -qq libxml2 || true
+fi
+if ! ldconfig -p 2>/dev/null | grep -q "libtinfo.so.5"; then
+    sudo apt-get install -y -qq libtinfo5 || true
+fi
+
 TOOLCHAIN_PATH=$HOME/zyc-clang/bin
 GIT_COMMIT_ID=$(git rev-parse --short=8 HEAD)
 TARGET_DEVICE=$1
