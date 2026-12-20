@@ -42,6 +42,13 @@
 						struct f2fs_comp_option)
 #define F2FS_IOC_DECOMPRESS_FILE	_IO(F2FS_IOCTL_MAGIC, 23)
 #define F2FS_IOC_COMPRESS_FILE		_IO(F2FS_IOCTL_MAGIC, 24)
+/* Stage one range in a separate compressed inode. Returns bytes copied. */
+struct f2fs_relayout {
+	__u64 offset;
+	__s32 dst_fd;
+	__u32 length;
+};
+#define F2FS_IOC_RELAYOUT_DNODE _IOW(F2FS_IOCTL_MAGIC, 200, struct f2fs_relayout)
 #define F2FS_IOC_START_ATOMIC_REPLACE	_IO(F2FS_IOCTL_MAGIC, 25)
 
 /*

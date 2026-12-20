@@ -4308,6 +4308,51 @@ out:
 	return ret;
 }
 
+/* The old and compressed layouts have different inode and dnode capacities.
+ * Stop at either boundary and let the normal destination write path own
+ * summary updates, allocation and rollback. Never edit live source nodes. */
+static unsigned int relayout_remaining(struct inode *inode, pgoff_t index)
+{
+	unsigned int first = ADDRS_PER_INODE(inode);
+	unsigned int per = ADDRS_PER_BLOCK(inode);
+
+	if (index < first)
+		return first - index;
+	return per - ((index - first) % per);
+}
+
+static long f2fs_relayout_dnode(struct file *src, unsigned long arg)
+{
+	struct f2fs_relayout req;
+	struct inode *in = file_inode(src), *out;
+	unsigned int pages, len;
+	struct fd dst;
+	long ret = -EINVAL;
+
+	if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
+		return -EFAULT;
+	if (!S_ISREG(in->i_mode) || !req.length ||
+	    req.offset >= i_size_read(in) || f2fs_compressed_file(in))
+		return -EINVAL;
+	dst = fdget(req.dst_fd);
+	if (!dst.file)
+		return -EBADF;
+	out = file_inode(dst.file);
+	if (in == out || in->i_sb != out->i_sb || !S_ISREG(out->i_mode) ||
+	    !f2fs_compressed_file(out) || req.offset != i_size_read(out) ||
+	    (dst.file->f_flags & (O_APPEND | O_DIRECT)) ||
+	    (src->f_flags & O_DIRECT) || IS_IMMUTABLE(out) || IS_APPEND(out))
+		goto done;
+	pages = min(relayout_remaining(in, req.offset >> PAGE_SHIFT),
+		    relayout_remaining(out, req.offset >> PAGE_SHIFT));
+	len = min_t(unsigned int, req.length,
+		    (pages << PAGE_SHIFT) - offset_in_page(req.offset));
+	ret = vfs_copy_file_range(src, req.offset, dst.file, req.offset, len, 0);
+done:
+	fdput(dst);
+	return ret;
+}
+
 static long __f2fs_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
 	switch (cmd) {
@@ -4319,6 +4364,8 @@ static long __f2fs_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		return f2fs_ioc_getversion(filp, arg);
 	case F2FS_IOC_START_ATOMIC_WRITE:
 		return f2fs_ioc_start_atomic_write(filp, false);
+	case F2FS_IOC_RELAYOUT_DNODE:
+		return f2fs_relayout_dnode(filp, arg);
 	case F2FS_IOC_START_ATOMIC_REPLACE:
 		return f2fs_ioc_start_atomic_write(filp, true);
 	case F2FS_IOC_COMMIT_ATOMIC_WRITE:
@@ -4785,6 +4832,7 @@ long f2fs_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case F2FS_IOC_SET_COMPRESS_OPTION:
 	case F2FS_IOC_DECOMPRESS_FILE:
 	case F2FS_IOC_COMPRESS_FILE:
+	case F2FS_IOC_RELAYOUT_DNODE:
 		break;
 	default:
 		return -ENOIOCTLCMD;

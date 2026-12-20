@@ -30,6 +30,9 @@
 
 static int zero;
 static int one = 1;
+static int plb_max_rounds = 31;
+static int plb_max_ratio = 256;
+static int plb_max_pause = 3600;
 static int two = 2;
 static int four = 4;
 static int thousand = 1000;
@@ -564,6 +567,51 @@ static struct ctl_table ipv4_net_table[] = {
 		.maxlen		= sizeof(gid_t)*2,
 		.mode		= 0644,
 		.proc_handler	= ipv4_ping_group_range,
+	},
+	{
+		.procname = "tcp_plb_enabled",
+		.data = &init_net.ipv4.sysctl_tcp_plb_enabled,
+		.maxlen = sizeof(int),
+		.mode = 0644,
+		.proc_handler = proc_dointvec_minmax,
+		.extra1 = &zero,
+		.extra2 = &one,
+	},
+	{
+		.procname = "tcp_plb_idle_rehash_rounds",
+		.data = &init_net.ipv4.sysctl_tcp_plb_idle_rehash_rounds,
+		.maxlen = sizeof(int),
+		.mode = 0644,
+		.proc_handler = proc_dointvec_minmax,
+		.extra1 = &zero,
+		.extra2 = &plb_max_rounds,
+	},
+	{
+		.procname = "tcp_plb_rehash_rounds",
+		.data = &init_net.ipv4.sysctl_tcp_plb_rehash_rounds,
+		.maxlen = sizeof(int),
+		.mode = 0644,
+		.proc_handler = proc_dointvec_minmax,
+		.extra1 = &one,
+		.extra2 = &plb_max_rounds,
+	},
+	{
+		.procname = "tcp_plb_cong_thresh",
+		.data = &init_net.ipv4.sysctl_tcp_plb_cong_thresh,
+		.maxlen = sizeof(int),
+		.mode = 0644,
+		.proc_handler = proc_dointvec_minmax,
+		.extra1 = &one,
+		.extra2 = &plb_max_ratio,
+	},
+	{
+		.procname = "tcp_plb_suspend_rto_sec",
+		.data = &init_net.ipv4.sysctl_tcp_plb_suspend_rto_sec,
+		.maxlen = sizeof(int),
+		.mode = 0644,
+		.proc_handler = proc_dointvec_minmax,
+		.extra1 = &one,
+		.extra2 = &plb_max_pause,
 	},
 	{
 		.procname	= "tcp_ecn",

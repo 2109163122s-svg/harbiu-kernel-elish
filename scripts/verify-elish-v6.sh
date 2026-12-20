@@ -38,6 +38,7 @@ make "${args[@]}" elish_defconfig
 scripts/config --file out/.config -e BBG -d KSU -d KPM -d CFI_PERMISSIVE -d PAGE_REPORTING -d FUSE_BPF
 make "${args[@]}" olddefconfig
 require_enabled=(
+    TCP_CONG_BBR2 F2FS_FS_COMPRESSION MQ_IOSCHED_DEADLINE XIAOMI_MIUI
     CFI_CLANG SECURITY_SELINUX BBG BLK_CGROUP_IOCOST BLK_CGROUP_IOPRIO RCU_LAZY
     TRANSPARENT_HUGEPAGE TRANSPARENT_HUGEPAGE_MADVISE IOSCHED_BFQ BFQ_GROUP_IOSCHED
     MQ_IOSCHED_KYBER MQ_IOSCHED_ADIOS CRYPTO_ZSTD THP_SWAP MEMCOMP LRU_GEN LRU_GEN_ENABLED
@@ -59,7 +60,7 @@ if grep -Eq '^CONFIG_FUSE_BPF=[ym]$' out/.config; then
     echo "FUSE_BPF must stay disabled (breaks /Android/data on FUSE)" >&2
     exit 1
 fi
-make "${args[@]}" -j"$(nproc)" -k mm/memory.o mm/filemap.o mm/vmscan.o drivers/android/binder.o block/mq-deadline.o fs/f2fs/segment.o fs/f2fs/sysfs.o fs/f2fs/checkpoint.o fs/proc/task_mmu.o block/blk-iocost.o block/blk-cgroup.o block/blk-core.o \
+make "${args[@]}" -j"$(nproc)" -k net/ipv4/tcp_plb.o net/ipv4/tcp_bbr2.o net/ipv4/sysctl_net_ipv4.o net/ipv4/tcp_ipv4.o fs/f2fs/file.o mm/memory.o mm/filemap.o mm/vmscan.o drivers/android/binder.o block/mq-deadline.o fs/f2fs/segment.o fs/f2fs/sysfs.o fs/f2fs/checkpoint.o fs/proc/task_mmu.o block/blk-iocost.o block/blk-cgroup.o block/blk-core.o \
     kernel/rcu/tree.o block/adios.o block/bfq-iosched.o block/kyber-iosched.o fs/fuse/ \
     mm/huge_memory.o mm/khugepaged.o mm/memcomp.o mm/swapfile.o kernel/sched/cpufreq_schedutil.o \
     kernel/sched/cpufreq_rtx_xzr.o kernel/sched/cpufreq_walt.o kernel/sched/walt.o

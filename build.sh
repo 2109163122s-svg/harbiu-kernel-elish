@@ -5,10 +5,10 @@
 # Ensure the script exits on error
 set -e
 
-# V6 on elish is a kernel-only verification build. No ramdisk or flash ZIP is produced.
+# V7 on elish is a kernel-only verification build. No ramdisk or flash ZIP is produced.
 if [ "$1" = "elish" ]; then
     if [ "$#" -ne 1 ]; then
-        echo "The elish V6 verification build accepts only the device name." >&2
+        echo "The elish V7 verification build accepts only the device name." >&2
         exit 2
     fi
     exec bash scripts/verify-elish-v6.sh

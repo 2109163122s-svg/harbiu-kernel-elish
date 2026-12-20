@@ -1363,7 +1363,8 @@ static void bbr_update_ecn_alpha(struct sock *sk)
 	u64 alpha, ce_ratio;
 	u32 gain;
 
-	if (bbr->params.ecn_factor == 0)
+	if (!bbr->params.ecn_factor &&
+	    !READ_ONCE(sock_net(sk)->ipv4.sysctl_tcp_plb_enabled))
 		return;
 
 	delivered = tp->delivered - bbr->alpha_last_delivered;
@@ -1372,6 +1373,18 @@ static void bbr_update_ecn_alpha(struct sock *sk)
 	if (delivered == 0 ||		/* avoid divide by zero */
 	    WARN_ON_ONCE(delivered < 0 || delivered_ce < 0))  /* backwards? */
 		return;
+
+	if (READ_ONCE(sock_net(sk)->ipv4.sysctl_tcp_plb_enabled)) {
+		u64 ratio = (u64)delivered_ce << TCP_PLB_SCALE;
+
+		do_div(ratio, delivered);
+		tcp_plb_update_state(sk, &tp->plb, ratio);
+		if (!bbr->params.ecn_factor) {
+			bbr->alpha_last_delivered = tp->delivered;
+			bbr->alpha_last_delivered_ce = tp->delivered_ce;
+			return;
+		}
+	}
 
 	/* See if we should use ECN sender logic for this connection. */
 	if (!bbr->ecn_eligible && bbr_ecn_enable &&
@@ -2140,6 +2153,8 @@ void bbr_main(struct sock *sk, const struct rate_sample *rs)
 
 	bbr->debug.event = '.';  /* init to default NOP (no event yet) */
 	bbr_update_model(sk, rs, &dbg);
+	if (READ_ONCE(sock_net(sk)->ipv4.sysctl_tcp_plb_enabled))
+		tcp_plb_check_rehash(sk, &tcp_sk(sk)->plb);
 
 	bw = bbr_bw(sk);
 	bbr_set_pacing_rate(sk, bw, bbr->pacing_gain);
@@ -2270,6 +2285,8 @@ module_param_named(cwnd_min_cap,         bbr_cwnd_min_cap,         uint, 0664);
 static void bbr_init(struct sock *sk)
 {
 	struct bbr *bbr = inet_csk_ca(sk);
+
+	tcp_plb_init(sk, &tcp_sk(sk)->plb);
 
 	bbr1_init(sk);	/* run shared init code for v1 and v2 */
 
@@ -2409,6 +2426,7 @@ static void bbr_set_state(struct sock *sk, u8 new_state)
 		struct rate_sample rs = { .losses = 1 };
 		struct bbr_debug dbg = { 0 };
 
+		tcp_plb_update_state_upon_rto(sk, &tp->plb);
 		bbr->prev_ca_state = TCP_CA_Loss;
 		bbr->full_bw = 0;
 		if (!bbr_is_probing_bandwidth(sk) && bbr->inflight_lo == ~0U) {
