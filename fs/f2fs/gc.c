@@ -97,7 +97,7 @@ static int gc_thread_func(void *data)
 			continue;
 		}
 
-		boost = sbi->gc_booster;
+		boost = sbi->gc_booster || sbi->gc_boost_gc_greedy;
 
 		/*
 		 * [GC triggering condition]

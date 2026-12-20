@@ -220,6 +220,15 @@ config CPU_FREQ_GOV_SCHEDUTIL
 
 	  If in doubt, say N.
 
+config CPU_FREQ_GOV_RTX_XZR
+	bool "'rtx_xzr' cpufreq policy governor"
+	depends on CPU_FREQ && SMP
+	default n
+	help
+	  A renamed clone of the schedutil governor, selectable as "rtx_xzr"
+	  via the scaling_governor sysfs file. It behaves like schedutil and
+	  exists for A/B comparison and tuning.
+
 comment "CPU frequency scaling drivers"
 
 config CPUFREQ_DT

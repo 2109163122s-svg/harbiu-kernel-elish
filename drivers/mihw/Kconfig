@@ -20,4 +20,14 @@ config MI_PERFMGR_GPU
 	  Coordinates GPU frequencies with frame rendering budgets to
 	  rescue dropped frames and conserve GPU energy.
 
+config MIHW_MILLET
+	bool "Mi frozen framework (mihw/millet)"
+	depends on ANDROID_VENDOR_HOOKS && ANDROID_BINDER_IPC
+	default n
+	help
+	  Xiaomi frozen framework: reports binder, signal, package and
+	  freezer cgroup events to a userspace monitor over NETLINK_MILLET
+	  (netlink protocol 31). Independent from the legacy
+	  drivers/xiaomi millet (CONFIG_MILLET, protocol 29).
+
 endmenu

@@ -483,6 +483,42 @@ config TCP_CONG_ROCCET
 	bool "ROCCET RTT-oriented CUBIC extension"
 	depends on INET
 
+config TCP_CONG_NANQINLANG
+	tristate "nanqinlang TCP"
+	depends on INET
+	default n
+	help
+	  nanqinlang congestion control, a BBR-based algorithm tuned for
+	  high-latency and lossy links. Requires fq or internal pacing.
+
+config TCP_CONG_TSUNAMI
+	tristate "Tsunami TCP"
+	depends on INET
+	default n
+	help
+	  Tsunami congestion control, a BBR-based algorithm.
+
+config TCP_CONG_BRUTAL
+	tristate "TCP Brutal"
+	depends on INET
+	default n
+	help
+	  TCP Brutal congestion control. Each connection must set its target
+	  bandwidth with the TCP_BRUTAL_PARAMS sockopt (23301); do not use as
+	  the system default congestion control.
+
+config TCP_CONG_BBR2
+	tristate "BBR2 TCP"
+	depends on INET
+	default n
+	---help---
+	  BBRv2 TCP congestion control is a model-based congestion control
+	  algorithm that aims to maximize network utilization, keep queues and
+	  retransmit rates low, and to be able to coexist with Reno/CUBIC in
+	  common scenarios. It builds an explicit model of the network path.
+	  It requires pacing, using either TCP internal pacing or the fq
+	  ("Fair Queue") pacing packet scheduler.
+
 menuconfig TCP_CONG_ADVANCED
 	bool "TCP: advanced congestion control"
 	help

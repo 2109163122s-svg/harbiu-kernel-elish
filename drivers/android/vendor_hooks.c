@@ -12,6 +12,7 @@
 #include <trace/hooks/syscall_check.h>
 #include <linux/tracepoint.h>
 #include <trace/hooks/binder.h>
+#include <trace/hooks/signal.h>
 
 /*
  * Export tracepoints that act as a bare tracehook (ie: have no trace event

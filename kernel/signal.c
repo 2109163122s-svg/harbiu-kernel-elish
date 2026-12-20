@@ -53,6 +53,7 @@
 
 #define CREATE_TRACE_POINTS
 #include <trace/events/signal.h>
+#include <trace/hooks/signal.h>
 
 #include <asm/param.h>
 #include <linux/uaccess.h>
@@ -1288,6 +1289,8 @@ int do_send_sig_info(int sig, struct siginfo *info, struct task_struct *p,
 #ifdef CONFIG_MILLET
 	struct millet_data data;
 #endif
+
+	trace_android_vh_do_send_sig_info(sig, current, p);
 #ifdef CONFIG_REKERNEL
 	if (sig == SIGKILL || sig == SIGTERM || sig == SIGABRT || sig == SIGQUIT)
 		rekernel_report(SIGNAL, sig, task_tgid_nr(current), current, task_tgid_nr(p), p, false, NULL);

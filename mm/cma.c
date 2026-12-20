@@ -566,6 +566,10 @@ struct page *cma_alloc(struct cma *cma, size_t count, unsigned int align,
 	}
 
 	pr_debug("%s(): returned %p\n", __func__, page);
+	if (page)
+		cma_sysfs_account_success_pages(cma, count);
+	else
+		cma_sysfs_account_fail_pages(cma, count);
 	return page;
 }
 EXPORT_SYMBOL_GPL(cma_alloc);
@@ -598,6 +602,7 @@ bool cma_release(struct cma *cma, const struct page *pages, unsigned int count)
 
 	free_contig_range(pfn, count);
 	cma_clear_bitmap(cma, pfn, count);
+	cma_sysfs_account_release_pages(cma, count);
 	trace_cma_release(pfn, pages, count);
 
 	return true;

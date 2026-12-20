@@ -613,6 +613,24 @@ out:
 		sbi->gc_booster = !!t;
 		return count;
 	}
+	if (!strcmp(a->attr.name, "gc_boost_gc_multiple")) {
+		if (t > 16)
+			return -ERANGE;
+		sbi->gc_boost_gc_multiple = (unsigned int)t;
+		return count;
+	}
+	if (!strcmp(a->attr.name, "gc_boost_gc_greedy")) {
+		if (t > 1)
+			return -EINVAL;
+		sbi->gc_boost_gc_greedy = (unsigned int)t;
+		return count;
+	}
+	if (!strcmp(a->attr.name, "gc_boost_zoned_gc_percent")) {
+		if (t > 100)
+			return -ERANGE;
+		sbi->gc_boost_zoned_gc_percent = (unsigned int)t;
+		return count;
+	}
 
 	if (!strcmp(a->attr.name, "gc_remaining_trials")) {
 		spin_lock(&sbi->gc_remaining_trials_lock);
@@ -897,6 +915,10 @@ F2FS_RW_ATTR(F2FS_SBI, f2fs_sb_info, appboost, appboost);
 F2FS_RW_ATTR(F2FS_SBI, f2fs_sb_info, appboost_max_blocks, appboost_max_blocks);
 #endif
 F2FS_RW_ATTR(F2FS_SBI, f2fs_sb_info, gc_booster, gc_booster);
+F2FS_RW_ATTR(F2FS_SBI, f2fs_sb_info, gc_boost_gc_multiple, gc_boost_gc_multiple);
+F2FS_RW_ATTR(F2FS_SBI, f2fs_sb_info, gc_boost_gc_greedy, gc_boost_gc_greedy);
+F2FS_RW_ATTR(F2FS_SBI, f2fs_sb_info, gc_boost_zoned_gc_percent,
+							gc_boost_zoned_gc_percent);
 F2FS_RW_ATTR(SM_INFO, f2fs_sm_info, reclaim_segments, rec_prefree_segments);
 F2FS_RW_ATTR(DCC_INFO, discard_cmd_control, max_small_discards, max_discards);
 F2FS_RW_ATTR(DCC_INFO, discard_cmd_control, max_discard_request, max_discard_request);
@@ -1034,6 +1056,9 @@ static struct attribute *f2fs_attrs[] = {
 	ATTR_LIST(appboost_max_blocks),
 #endif
 	ATTR_LIST(gc_booster),
+	ATTR_LIST(gc_boost_gc_multiple),
+	ATTR_LIST(gc_boost_gc_greedy),
+	ATTR_LIST(gc_boost_zoned_gc_percent),
 	ATTR_LIST(reclaim_segments),
 	ATTR_LIST(main_blkaddr),
 	ATTR_LIST(max_small_discards),

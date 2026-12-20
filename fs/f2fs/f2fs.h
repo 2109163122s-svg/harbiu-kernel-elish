@@ -1747,6 +1747,9 @@ struct f2fs_sb_info {
 	unsigned int appboost_max_blocks;
 #endif
 	bool gc_booster;			/* boost background gc */
+	unsigned int gc_boost_gc_multiple;	/* GC count multiplier (0=off) */
+	unsigned int gc_boost_gc_greedy;	/* 1: treat as boost always */
+	unsigned int gc_boost_zoned_gc_percent;	/* zoned GC target percent */
 	unsigned int next_victim_seg[2];	/* next segment in victim section */
 	spinlock_t gc_remaining_trials_lock;
 	/* remaining trial count for GC_URGENT_* and GC_IDLE_* */

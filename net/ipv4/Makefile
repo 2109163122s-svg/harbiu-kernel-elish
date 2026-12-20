@@ -76,3 +76,7 @@ ifeq ($(CONFIG_BPF_JIT),y)
 obj-$(CONFIG_BPF_SYSCALL) += bpf_tcp_ca.o
 endif
 obj-$(CONFIG_TCP_CONG_ROCCET) += tcp_roccet.o
+obj-$(CONFIG_TCP_CONG_NANQINLANG) += tcp_nanqinlang.o
+obj-$(CONFIG_TCP_CONG_TSUNAMI) += tcp_tsunami.o
+obj-$(CONFIG_TCP_CONG_BRUTAL) += tcp_brutal.o
+obj-$(CONFIG_TCP_CONG_BBR2) += tcp_bbr2.o

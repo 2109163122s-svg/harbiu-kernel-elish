@@ -188,7 +188,13 @@ static inline unsigned int get_gc_count(struct f2fs_sb_info *sbi)
 			MAX_GC_COUNT * invalid_user_blocks,
 			sbi->user_block_count);
 
-	return gc_count ? gc_count : 1;
+	gc_count = gc_count ? gc_count : 1;
+	if (sbi->gc_booster && sbi->gc_boost_gc_multiple) {
+		gc_count *= sbi->gc_boost_gc_multiple;
+		if (gc_count > MAX_GC_COUNT * 2)
+			gc_count = MAX_GC_COUNT * 2;
+	}
+	return gc_count;
 }
 
 static inline bool has_enough_invalid_blocks(struct f2fs_sb_info *sbi)
