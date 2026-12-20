@@ -42,3 +42,5 @@ obj-$(CONFIG_BLK_INLINE_ENCRYPTION)	+= keyslot-manager.o bio-crypt-ctx.o \
 obj-$(CONFIG_BLK_INLINE_ENCRYPTION_FALLBACK)	+= blk-crypto-fallback.o
 obj-$(CONFIG_MQ_IOSCHED_SSG) += ssg-iosched.o
 obj-$(CONFIG_MQ_IOSCHED_SSG_CGROUP) += ssg-cgroup.o
+obj-$(CONFIG_MQ_IOSCHED_ADIOS) += adios.o
+CFLAGS_adios.o += -std=gnu11 -Wno-declaration-after-statement
