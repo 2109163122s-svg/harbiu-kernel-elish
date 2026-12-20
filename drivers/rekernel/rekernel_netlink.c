@@ -227,7 +227,6 @@ static int netlink_unit = NETLINK_REKERNEL_MIN;
 static DEFINE_MUTEX(rekernel_proc_mutex);
 static struct proc_dir_entry *rekernel_dir;
 static struct proc_dir_entry *rekernel_unit_entry;
-static struct proc_dir_entry *rekernel_version_entry;
 
 static void rekernel_remove_proc(void)
 {
@@ -235,10 +234,6 @@ static void rekernel_remove_proc(void)
 	if (rekernel_unit_entry) {
 		proc_remove(rekernel_unit_entry);
 		rekernel_unit_entry = NULL;
-	}
-	if (rekernel_version_entry) {
-		proc_remove(rekernel_version_entry);
-		rekernel_version_entry = NULL;
 	}
 	if (rekernel_dir) {
 		proc_remove(rekernel_dir);
@@ -258,17 +253,6 @@ static int rekernel_unit_open(struct inode *inode, struct file *file)
 	return single_open(file, rekernel_unit_show, NULL);
 }
 
-static int rekernel_version_show(struct seq_file *m, void *v)
-{
-	seq_printf(m, "%s\n", REKERNEL_MAJOR_VERSION);
-	return 0;
-}
-
-static int rekernel_version_open(struct inode *inode, struct file *file)
-{
-	return single_open(file, rekernel_version_show, NULL);
-}
-
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0)
 static const struct proc_ops rekernel_unit_fops = {
 	.proc_open    = rekernel_unit_open,
@@ -276,23 +260,9 @@ static const struct proc_ops rekernel_unit_fops = {
 	.proc_lseek   = seq_lseek,
 	.proc_release = single_release,
 };
-
-static const struct proc_ops rekernel_version_fops = {
-	.proc_open    = rekernel_version_open,
-	.proc_read    = seq_read,
-	.proc_lseek   = seq_lseek,
-	.proc_release = single_release,
-};
 #else
 static const struct file_operations rekernel_unit_fops = {
 	.open    = rekernel_unit_open,
-	.read    = seq_read,
-	.llseek  = seq_lseek,
-	.release = single_release,
-};
-
-static const struct file_operations rekernel_version_fops = {
-	.open    = rekernel_version_open,
 	.read    = seq_read,
 	.llseek  = seq_lseek,
 	.release = single_release,
@@ -536,13 +506,16 @@ int rekernel_netlink_start(void)
 			rekernel_unit_entry = proc_create(buff, 0644,
 							  rekernel_dir,
 							  &rekernel_unit_fops);
-			if (!rekernel_unit_entry) {
+			/*
+			 * Keep /proc/rekernel containing only the netlink unit
+			 * entry: legacy NoActive discovers the unit by listing
+			 * this directory and requires exactly one entry, so a
+			 * sibling "version" node breaks kernel detection.
+			 * Version is available through REKERNEL_C_GET_VERSION
+			 * on the "rekernel" generic netlink family.
+			 */
+			if (!rekernel_unit_entry)
 				pr_err("create /proc/rekernel/%s failed!\n", buff);
-			} else {
-				rekernel_version_entry = proc_create("version", 0644,
-								     rekernel_dir,
-								     &rekernel_version_fops);
-			}
 		}
 		mutex_unlock(&rekernel_proc_mutex);
 #endif /* CONFIG_PROC_FS */
