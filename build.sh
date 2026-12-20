@@ -205,12 +205,12 @@ scripts/config --file out/.config \
 if [ "$TARGET_DEVICE" = "elish" ]; then
 # Check the memory backports before scheduling unrelated driver builds.
 if [ "$KSU_ENABLE" -eq 0 ]; then
-    make $MAKE_ARGS -j$(nproc) -k kernel/rcu/tree.o block/adios.o block/bfq-iosched.o block/kyber-iosched.o fs/fuse/ mm/huge_memory.o mm/debug.o kernel/sched/cpufreq_schedutil.o drivers/gpu/msm/kgsl.o drivers/rekernel/ drivers/android/binder.o drivers/android/binder_alloc.o kernel/signal.o lib/lz4/lz4armv8/ fs/erofs/decompressor.o mm/memcomp.o mm/vmscan.o mm/pagewalk.o mm/memcontrol.o \
+    make $MAKE_ARGS -j$(nproc) -k block/blk-iocost.o block/blk-cgroup.o block/blk-core.o kernel/rcu/tree.o block/adios.o block/bfq-iosched.o block/kyber-iosched.o fs/fuse/ mm/huge_memory.o mm/khugepaged.o mm/migrate.o mm/page_alloc.o mm/madvise.o mm/debug.o kernel/sched/cpufreq_schedutil.o drivers/gpu/msm/kgsl.o drivers/rekernel/ drivers/android/binder.o drivers/android/binder_alloc.o kernel/signal.o lib/lz4/lz4armv8/ fs/erofs/decompressor.o mm/memcomp.o mm/vmscan.o mm/pagewalk.o mm/memcontrol.o \
         mm/workingset.o mm/swap.o mm/memory.o mm/rmap.o mm/swapfile.o \
         kernel/fork.o kernel/exit.o kernel/cgroup/cgroup.o mm/damon/ || exit 1
     grep -x CONFIG_UCLAMP_BUCKETS_COUNT=20 out/.config || exit 1
 if grep -q "^CONFIG_KSU=y" out/.config; then exit 1; fi
-for feature in TRANSPARENT_HUGEPAGE TRANSPARENT_HUGEPAGE_MADVISE FUSE_BPF IOSCHED_BFQ BFQ_GROUP_IOSCHED MQ_IOSCHED_KYBER MQ_IOSCHED_ADIOS CRYPTO_ZSTD THP_SWAP MEMCOMP LRU_GEN LRU_GEN_ENABLED DAMON DAMON_VADDR DAMON_PADDR DAMON_SYSFS DAMON_RECLAIM DAMON_LRU_SORT; do
+for feature in BLK_CGROUP_IOCOST BLK_CGROUP_IOPRIO RCU_LAZY TRANSPARENT_HUGEPAGE TRANSPARENT_HUGEPAGE_MADVISE FUSE_BPF IOSCHED_BFQ BFQ_GROUP_IOSCHED MQ_IOSCHED_KYBER MQ_IOSCHED_ADIOS CRYPTO_ZSTD THP_SWAP MEMCOMP LRU_GEN LRU_GEN_ENABLED DAMON DAMON_VADDR DAMON_PADDR DAMON_SYSFS DAMON_RECLAIM DAMON_LRU_SORT; do
         grep -qx "CONFIG_${feature}=y" out/.config || { echo "Missing $feature"; exit 1; }
     done
 fi

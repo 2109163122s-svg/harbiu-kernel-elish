@@ -47,6 +47,7 @@ enum blkg_rwstat_type {
 struct blkcg_gq;
 
 struct blkcg {
+	u8 prio_class;
 	struct cgroup_subsys_state	css;
 	spinlock_t			lock;
 
@@ -800,6 +801,10 @@ static inline bool blk_throtl_bio(struct request_queue *q, struct blkcg_gq *blkg
 				  struct bio *bio) { return false; }
 #endif
 
+#include <linux/ioprio.h>
+#ifdef CONFIG_BLK_CGROUP_IOCOST
+bool blkcg_iocost_active(struct request_queue *q);
+#endif
 static inline bool blkcg_bio_issue_check(struct request_queue *q,
 					 struct bio *bio)
 {
@@ -823,6 +828,19 @@ static inline bool blkcg_bio_issue_check(struct request_queue *q,
 	}
 
 	throtl = blk_throtl_bio(q, blkg, bio);
+#ifdef CONFIG_BLK_CGROUP_IOPRIO
+	if (!throtl && !bio_issue_as_root_blkg(bio)) {
+		u8 cls = READ_ONCE(blkcg->prio_class);
+
+		if (cls)
+			bio->bi_ioprio = max_t(u16, bio->bi_ioprio,
+					       IOPRIO_PRIO_VALUE(cls, 0));
+	}
+#endif
+#ifdef CONFIG_BLK_CGROUP_IOCOST
+	if (!throtl && blkg && !bio->bi_blkg && blkcg_iocost_active(q))
+		bio_associate_blkg(bio, blkg);
+#endif
 
 	if (!throtl) {
 		blkg = blkg ?: q->root_blkg;

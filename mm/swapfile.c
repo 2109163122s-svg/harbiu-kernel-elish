@@ -214,11 +214,9 @@ static void discard_swap_cluster(struct swap_info_struct *si,
 }
 
 #ifdef CONFIG_THP_SWAP
-#define SWAPFILE_CLUSTER	HPAGE_PMD_NR
 
 #define swap_entry_size(size)	(size)
 #else
-#define SWAPFILE_CLUSTER	256
 
 /*
  * Define swap_entry_size() as constant to let compiler to optimize

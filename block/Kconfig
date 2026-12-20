@@ -246,3 +246,11 @@ config BLK_MQ_RDMA
 	default y
 
 source block/Kconfig.iosched
+
+config BLK_CGROUP_IOPRIO
+	bool "Block cgroup I/O priority policies"
+	depends on BLK_CGROUP
+
+config BLK_CGROUP_IOCOST
+	bool "Cost model based block cgroup IO controller"
+	depends on BLK_CGROUP && 64BIT

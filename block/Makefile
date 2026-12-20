@@ -44,3 +44,4 @@ obj-$(CONFIG_MQ_IOSCHED_SSG) += ssg-iosched.o
 obj-$(CONFIG_MQ_IOSCHED_SSG_CGROUP) += ssg-cgroup.o
 obj-$(CONFIG_MQ_IOSCHED_ADIOS) += adios.o
 CFLAGS_adios.o += -std=gnu11 -Wno-declaration-after-statement
+obj-$(CONFIG_BLK_CGROUP_IOCOST) += blk-iocost.o

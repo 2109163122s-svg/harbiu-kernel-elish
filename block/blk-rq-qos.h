@@ -7,9 +7,16 @@
 #include <linux/atomic.h>
 #include <linux/wait.h>
 
+#ifdef CONFIG_BLK_CGROUP_IOCOST
+void elish_iocost_merge(struct request_queue *q, struct request *rq, struct bio *bio);
+#else
+static inline void elish_iocost_merge(struct request_queue *q, struct request *rq, struct bio *bio) {}
+#endif
+
 enum rq_qos_id {
 	RQ_QOS_WBT,
 	RQ_QOS_CGROUP,
+	RQ_QOS_COST,
 };
 
 struct rq_wait {

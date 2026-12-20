@@ -1044,7 +1044,36 @@ next:
 	return 0;
 }
 
+#ifdef CONFIG_BLK_CGROUP_IOPRIO
+static const char *const blk_prio_names[] = {
+	"no-change", "none-to-rt", "restrict-to-be", "all-to-idle"
+};
+
+static int blk_prio_show(struct seq_file *sf, void *v)
+{
+	struct blkcg *cg = css_to_blkcg(seq_css(sf));
+
+	seq_printf(sf, "%s\n", blk_prio_names[READ_ONCE(cg->prio_class)]);
+	return 0;
+}
+
+static ssize_t blk_prio_write(struct kernfs_open_file *of, char *buf,
+			      size_t nbytes, loff_t off)
+{
+	struct blkcg *cg = css_to_blkcg(of_css(of));
+	int i = match_string(blk_prio_names, ARRAY_SIZE(blk_prio_names), strstrip(buf));
+
+	if (i < 0 || off)
+		return -EINVAL;
+	WRITE_ONCE(cg->prio_class, i);
+	return nbytes;
+}
+#endif
+
 static struct cftype blkcg_files[] = {
+#ifdef CONFIG_BLK_CGROUP_IOPRIO
+	{ .name = "prio.class", .seq_show = blk_prio_show, .write = blk_prio_write },
+#endif
 	{
 		.name = "stat",
 		.flags = CFTYPE_NOT_ON_ROOT,
@@ -1054,6 +1083,9 @@ static struct cftype blkcg_files[] = {
 };
 
 static struct cftype blkcg_legacy_files[] = {
+#ifdef CONFIG_BLK_CGROUP_IOPRIO
+	{ .name = "prio.class", .seq_show = blk_prio_show, .write = blk_prio_write },
+#endif
 	{
 		.name = "reset_stats",
 		.write_u64 = blkcg_reset_stats,

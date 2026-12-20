@@ -31,7 +31,6 @@
 #define pr_fmt(fmt) "rcu: " fmt
 
 #include <linux/types.h>
-#include <linux/shrinker.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/spinlock.h>
@@ -42,6 +41,7 @@
 #include <linux/sched/debug.h>
 #include <linux/nmi.h>
 #include <linux/atomic.h>
+#include <linux/shrinker.h>
 #include <linux/bitops.h>
 #include <linux/export.h>
 #include <linux/completion.h>

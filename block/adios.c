@@ -39,7 +39,7 @@ static inline void adios_unlock(struct adios_guard *g)
 {
 	spin_unlock_irqrestore(g->lock, g->flags);
 }
-#define ADIOS_GUARD(l) struct adios_guard __attribute__((cleanup(adios_unlock))) _ag = adios_lock(l)
+#define ADIOS_GUARD(l) struct adios_guard _ag __attribute__((cleanup(adios_unlock), unused)) = adios_lock(l)
 #define ADIOS_SCOPE(l) for (ADIOS_GUARD(l), *_once = &_ag; _once; _once = NULL)
 
 
@@ -632,7 +632,7 @@ static void latency_model_input(struct adios_data *ad,
 	struct latency_model_params *params;
 
 	local_irq_save(flags);
-	buckets = per_cpu_ptr(model->pcpu_buckets, __smp_processor_id());
+	buckets = per_cpu_ptr(model->pcpu_buckets, raw_smp_processor_id());
 
 	rcu_read_lock();
 	params = rcu_dereference(model->params);
