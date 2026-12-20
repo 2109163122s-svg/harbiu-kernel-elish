@@ -49,6 +49,8 @@ struct memcomp_slot {
 	unsigned long token;
 	unsigned long handle;
 	u32 csize, offset, bytes;
+	u16 cold_len;
+	bool shared; /* sticky once a delta or duplicate references this payload */
 	struct memcomp_slot *base;
 	struct file *backing;
 	pgoff_t index;
@@ -102,6 +104,33 @@ static struct kmem_cache *memcomp_slot_cache;
 static struct zs_pool *memcomp_pool;
 static struct crypto_comp *memcomp_tfm;
 static const char *memcomp_comp_name;
+static struct crypto_comp *mc_zread, *mc_zwrite, *mc_decode;
+static void *mc_scratch;
+
+static void mc_init_cold(void)
+{
+	if (!strcmp(memcomp_comp_name, "zstd"))
+		return;
+	mc_zread = crypto_alloc_comp("zstd", 0, 0);
+	if (IS_ERR(mc_zread))
+		goto disable;
+	mc_zwrite = crypto_alloc_comp("zstd", 0, 0);
+	if (IS_ERR(mc_zwrite))
+		goto free_read;
+	mc_decode = crypto_alloc_comp(memcomp_comp_name, 0, 0);
+	if (IS_ERR(mc_decode))
+		goto free_write;
+	mc_scratch = kmalloc(2 * PAGE_SIZE, GFP_KERNEL);
+	if (mc_scratch)
+		return;
+	crypto_free_comp(mc_decode);
+free_write:
+	crypto_free_comp(mc_zwrite);
+free_read:
+	crypto_free_comp(mc_zread);
+disable:
+	mc_zread = NULL;
+}
 static struct memcomp_stats memcomp_stat;
 static bool memcomp_ready __read_mostly;
 
@@ -141,7 +170,7 @@ static void memcomp_slot_put(struct memcomp_slot *slot)
 
 	if (slot->handle) {
 		zs_free(memcomp_pool, slot->handle);
-		atomic64_sub(slot->bytes, &mc_bytes);
+		atomic64_sub(slot->cold_len ?: slot->bytes, &mc_bytes);
 	}
 	if (slot->backing)
 		fput(slot->backing);
@@ -165,7 +194,7 @@ bool memcomp_available(void)
 		(atomic64_read(&mc_live) * sizeof(struct memcomp_slot) >> PAGE_SHIFT);
 	if (pages >= limit) {
 		WRITE_ONCE(mc_full, true);
-		if (READ_ONCE(mc_writeback) && get_nr_swap_pages() > 32 &&
+		if ((mc_zread || (READ_ONCE(mc_writeback) && get_nr_swap_pages() > 32)) &&
 		    time_after_eq(jiffies, READ_ONCE(mc_next_batch))) {
 			WRITE_ONCE(mc_next_batch, jiffies + HZ);
 			schedule_work(&mc_work);
@@ -598,6 +627,7 @@ got_comp:
 		}
 		mc_ctx[i].buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
 	}
+	mc_init_cold();
 	mc_start = jiffies + min(mc_delay, 3600U) * HZ;
 	if (register_shrinker(&mc_shrinker))
 		pr_warn("idle context reclaim unavailable\n");

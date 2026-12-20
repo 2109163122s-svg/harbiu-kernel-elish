@@ -73,7 +73,7 @@ static void mc_share(struct memcomp_slot *slot, unsigned int key, u8 *data)
 	if (base->base || base->csize != end)
 		goto drop;
 	spin_lock(&base->payload_lock);
-	if (base->handle) {
+	if (base->handle && !base->cold_len) {
 		src = zs_map_object(memcomp_pool, base->handle, ZS_MM_RO);
 		while (start < end && data[start] == src[start])
 			start++;
@@ -81,13 +81,15 @@ static void mc_share(struct memcomp_slot *slot, unsigned int key, u8 *data)
 			end--;
 		zs_unmap_object(memcomp_pool, base->handle);
 	}
-	spin_unlock(&base->payload_lock);
 	if (start == end || end - start + 128 < slot->csize) {
+		base->shared = true;
+		spin_unlock(&base->payload_lock);
 		slot->base = base;
 		slot->offset = start;
 		slot->bytes = end - start;
 		return;
 	}
+	spin_unlock(&base->payload_lock);
 drop:
 	memcomp_slot_put(base);
 }
@@ -173,7 +175,7 @@ static int mc_read_piece(struct memcomp_slot *slot, u8 *dst)
 	spin_lock(&slot->payload_lock);
 	if (slot->handle) {
 		src = zs_map_object(memcomp_pool, slot->handle, ZS_MM_RO);
-		memcpy(dst, src, slot->bytes);
+		memcpy(dst, src, slot->cold_len ?: slot->bytes);
 		zs_unmap_object(memcomp_pool, slot->handle);
 		spin_unlock(&slot->payload_lock);
 		return 0;
@@ -208,10 +210,83 @@ static int memcomp_decompress_page(struct memcomp_slot *slot, struct page *page)
 	if (!ret)
 		ret = mc_read_piece(slot, mc_read_buf);
 	if (!ret)
-		ret = crypto_comp_decompress(mc_read_tfm, mc_read_buf, slot->csize,
+		ret = crypto_comp_decompress(slot->cold_len ? mc_zread : mc_read_tfm,
+					     mc_read_buf, slot->cold_len ?: slot->csize,
 					     page_address(page), &len);
 	mutex_unlock(&mc_read_lock);
 	return ret ? ret : len == PAGE_SIZE ? 0 : -EIO;
+}
+
+/* The single work item also owns writeback. Never change the encoding of
+ * a base after sharing it. Readers observe payload and codec together.
+ */
+static void mc_repack(struct memcomp_slot *slot)
+{
+	unsigned int len = PAGE_SIZE;
+	unsigned long old = slot->handle, fresh;
+	void *raw = mc_scratch + PAGE_SIZE, *src;
+
+	if (!old || slot->base || slot->cold_len || slot->bytes < 512)
+		return;
+	spin_lock(&slot->payload_lock);
+	if (slot->shared) {
+		spin_unlock(&slot->payload_lock);
+		return;
+	}
+	src = zs_map_object(memcomp_pool, old, ZS_MM_RO);
+	memcpy(mc_scratch, src, slot->bytes);
+	zs_unmap_object(memcomp_pool, old);
+	spin_unlock(&slot->payload_lock);
+	if (crypto_comp_decompress(mc_decode, mc_scratch, slot->bytes, raw, &len) ||
+	    len != PAGE_SIZE ||
+	    crypto_comp_compress(mc_zwrite, raw, PAGE_SIZE, mc_scratch, &len) ||
+	    !len || len > slot->bytes - max(128U, slot->bytes / 8))
+		return;
+	fresh = zs_malloc(memcomp_pool, len, GFP_NOWAIT);
+	if (!fresh)
+		return;
+	src = zs_map_object(memcomp_pool, fresh, ZS_MM_WO);
+	memcpy(src, mc_scratch, len);
+	zs_unmap_object(memcomp_pool, fresh);
+	if (mutex_trylock(&mc_read_lock)) {
+		spin_lock(&slot->payload_lock);
+		if (!slot->shared && slot->handle == old) {
+			slot->handle = fresh;
+			slot->cold_len = len;
+			atomic64_sub(slot->bytes - len, &mc_bytes);
+			fresh = old;
+		}
+		spin_unlock(&slot->payload_lock);
+		mutex_unlock(&mc_read_lock);
+	}
+	zs_free(memcomp_pool, fresh);
+}
+
+static void mc_cold_batch(void)
+{
+	static int cursor;
+	struct memcomp_slot *slot;
+	unsigned int n;
+
+	for (n = 0; n < 32; n++) {
+		spin_lock(&memcomp_idr_lock);
+		slot = idr_get_next(&memcomp_idr, &cursor);
+		if (!slot) {
+			cursor = 0;
+			spin_unlock(&memcomp_idr_lock);
+			break;
+		}
+		cursor++;
+		if (time_before(jiffies, slot->born + 30 * HZ) ||
+		    !atomic_inc_not_zero(&slot->refs)) {
+			spin_unlock(&memcomp_idr_lock);
+			continue;
+		}
+		spin_unlock(&memcomp_idr_lock);
+		mc_repack(slot);
+		memcomp_slot_put(slot);
+		cond_resched();
+	}
 }
 
 /* Pack cold compressed payloads into private swap-backed shmem. The normal
@@ -225,6 +300,8 @@ static void mc_write_batch(struct work_struct *work)
 	struct page *p;
 	unsigned int n = 0, walked = 0, used = 0, i;
 
+	if (mc_zread)
+		mc_cold_batch();
 	if (!READ_ONCE(mc_writeback) || get_nr_swap_pages() < 32)
 		return;
 	spin_lock(&memcomp_idr_lock);
@@ -236,7 +313,7 @@ static void mc_write_batch(struct work_struct *work)
 		}
 		cursor++;
 		if (time_before(jiffies, slot->born + 30 * HZ) ||
-		    !slot->handle || slot->bytes > PAGE_SIZE - used ||
+		    !slot->handle || slot->cold_len || slot->bytes > PAGE_SIZE - used ||
 		    !atomic_inc_not_zero(&slot->refs))
 			continue;
 		batch[n++] = slot;

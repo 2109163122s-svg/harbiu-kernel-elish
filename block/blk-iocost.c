@@ -176,6 +176,8 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/ctype.h>
+#include <linux/blk-mq.h>
 #include <linux/module.h>
 #include <linux/timer.h>
 #include <linux/time64.h>
@@ -659,7 +661,8 @@ static struct ioc_gq *ioc_parent_at(struct ioc_gq *iocg, int level)
 
 bool blkcg_iocost_active(struct request_queue *q)
 {
-	return test_bit(blkcg_policy_iocost.plid, q->blkcg_pols);
+	return rq_qos_id(q, RQ_QOS_COST) &&
+		test_bit(blkcg_policy_iocost.plid, q->blkcg_pols);
 }
 
 static struct gendisk *blkcg_conf_get_disk(char **input)
@@ -1997,8 +2000,11 @@ static int blk_iocost_init(struct request_queue *q)
 	int ret = 0;
 
 	mutex_lock(&init_mutex);
-	if (!q_to_ioc(q))
+	if (!q_to_ioc(q)) {
+		blk_mq_freeze_queue(q);
 		ret = __blk_iocost_init(q);
+		blk_mq_unfreeze_queue(q);
+	}
 	mutex_unlock(&init_mutex);
 	return ret;
 }

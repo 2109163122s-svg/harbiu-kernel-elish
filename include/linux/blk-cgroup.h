@@ -47,8 +47,8 @@ enum blkg_rwstat_type {
 struct blkcg_gq;
 
 struct blkcg {
-	u8 prio_class;
 	struct cgroup_subsys_state	css;
+	u8 prio_class;
 	spinlock_t			lock;
 
 	struct radix_tree_root		blkg_tree;
