@@ -1679,7 +1679,16 @@ int f2fs_write_checkpoint(struct f2fs_sb_info *sbi, struct cp_control *cpc)
 
 	trace_f2fs_write_checkpoint(sbi->sb, cpc->reason, "start block_ops");
 
-	err = block_operations(sbi);
+	{
+		ktime_t start = ktime_get();
+		s64 ms;
+
+		err = block_operations(sbi);
+		ms = ktime_ms_delta(ktime_get(), start);
+		if (ms >= 250)
+			pr_warn_ratelimited("F2FS (%s): block_operations %lld ms ret=%d\n",
+					    sbi->sb->s_id, ms, err);
+	}
 	if (err)
 		goto out;
 

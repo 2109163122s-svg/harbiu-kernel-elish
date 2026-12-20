@@ -2145,10 +2145,24 @@ static struct binder_thread *binder_get_txn_from_and_acq_inner(
 	return NULL;
 }
 
+static unsigned int slow_txn_ms = 2000;
+module_param_named(slow_txn_ms, slow_txn_ms, uint, 0600);
+
 static void binder_free_transaction(struct binder_transaction *t)
 {
 	struct binder_thread *target_thread;
 	struct binder_proc *target_proc;
+
+	unsigned int threshold = READ_ONCE(slow_txn_ms);
+
+	if (threshold && t->v7_start_ns) {
+		u64 elapsed = ktime_get_ns() - t->v7_start_ns;
+
+		if (elapsed >= (u64)threshold * NSEC_PER_MSEC)
+			pr_info_ratelimited("binder: slow txn id=%d code=%u flags=%x duration=%llu ms\n",
+					    t->debug_id, t->code, t->flags,
+					    div_u64(elapsed, NSEC_PER_MSEC));
+	}
 
 	spin_lock(&t->lock);
 	target_proc = t->to_proc;
@@ -3414,6 +3428,7 @@ static void binder_transaction(struct binder_proc *proc,
 	binder_stats_created(BINDER_STAT_TRANSACTION_COMPLETE);
 
 	t->debug_id = t_debug_id;
+	t->v7_start_ns = ktime_get_ns();
 
 	if (reply)
 		binder_debug(BINDER_DEBUG_TRANSACTION,

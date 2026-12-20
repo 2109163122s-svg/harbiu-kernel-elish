@@ -92,6 +92,8 @@ static unsigned long mc_candidates[256];
 static bool mc_enabled = true, mc_full;
 static unsigned int mc_limit_mb, mc_delay;
 static unsigned long mc_start;
+static unsigned int mc_wb_per_hour = 1024;
+module_param_named(memcomp_wb_pages_hour, mc_wb_per_hour, uint, 0600);
 static bool mc_writeback;
 module_param_named(memcomp_enabled, mc_enabled, bool, 0600);
 module_param_named(memcomp_limit_mb, mc_limit_mb, uint, 0600);

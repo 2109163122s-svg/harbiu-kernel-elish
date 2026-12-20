@@ -1045,6 +1045,21 @@ next:
 }
 
 #ifdef CONFIG_BLK_CGROUP_IOPRIO
+#ifdef CONFIG_MQ_IOSCHED_DEADLINE
+static int dd_events_show(struct seq_file *sf, void *v)
+{
+	struct blkcg *cg = css_to_blkcg(seq_css(sf));
+	int i;
+
+	for (i = 0; i < 2; i++)
+		seq_printf(sf, "%s inserted=%lld dispatched=%lld\n",
+			   i ? "write" : "read",
+			   atomic64_read(&cg->dd_events[0][i]),
+			   atomic64_read(&cg->dd_events[1][i]));
+	return 0;
+}
+#endif
+
 static const char *const blk_prio_names[] = {
 	"no-change", "none-to-rt", "restrict-to-be", "all-to-idle"
 };
@@ -1072,6 +1087,9 @@ static ssize_t blk_prio_write(struct kernfs_open_file *of, char *buf,
 
 static struct cftype blkcg_files[] = {
 #ifdef CONFIG_BLK_CGROUP_IOPRIO
+#ifdef CONFIG_MQ_IOSCHED_DEADLINE
+	{ .name = "deadline.events", .seq_show = dd_events_show },
+#endif
 	{ .name = "prio.class", .seq_show = blk_prio_show, .write = blk_prio_write },
 #endif
 	{
@@ -1084,6 +1102,9 @@ static struct cftype blkcg_files[] = {
 
 static struct cftype blkcg_legacy_files[] = {
 #ifdef CONFIG_BLK_CGROUP_IOPRIO
+#ifdef CONFIG_MQ_IOSCHED_DEADLINE
+	{ .name = "deadline.events", .seq_show = dd_events_show },
+#endif
 	{ .name = "prio.class", .seq_show = blk_prio_show, .write = blk_prio_write },
 #endif
 	{

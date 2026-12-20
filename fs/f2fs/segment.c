@@ -1692,7 +1692,12 @@ static int issue_discard_thread(void *data)
 	set_freezable();
 
 	do {
+		unsigned int cmds = READ_ONCE(dcc->discard_cmd_threshold);
+		unsigned int blocks = READ_ONCE(dcc->discard_block_threshold);
+
 		if (sbi->gc_mode == GC_URGENT_HIGH ||
+			(cmds && atomic_read(&dcc->discard_cmd_cnt) >= cmds) ||
+			(blocks && READ_ONCE(dcc->undiscard_blks) >= blocks) ||
 			!f2fs_available_free_memory(sbi, DISCARD_CACHE))
 			__init_discard_policy(sbi, &dpolicy, DPOLICY_FORCE, 1);
 		else

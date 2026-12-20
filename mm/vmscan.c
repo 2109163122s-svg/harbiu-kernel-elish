@@ -5823,9 +5823,17 @@ static void snapshot_refaults(struct mem_cgroup *root_memcg, pg_data_t *pgdat)
  * returns:	0, if no pages reclaimed
  * 		else, the number of pages reclaimed
  */
+#include <linux/elish_v7.h>
+#include <linux/moduleparam.h>
+static bool foreground_file_first = true;
+module_param(foreground_file_first, bool, 0600);
+
 static unsigned long do_try_to_free_pages(struct zonelist *zonelist,
 					  struct scan_control *sc)
 {
+	bool file_first = READ_ONCE(foreground_file_first) &&
+		sc->may_swap && !sc->order && global_reclaim(sc) &&
+		sc->priority == DEF_PRIORITY && elish_foreground();
 	int initial_priority = sc->priority;
 	pg_data_t *last_pgdat;
 	struct zoneref *z;
@@ -5840,7 +5848,13 @@ retry:
 		vmpressure_prio(sc->gfp_mask, sc->target_mem_cgroup,
 				sc->priority);
 		sc->nr_scanned = 0;
+		if (file_first)
+			sc->may_swap = 0;
 		shrink_zones(zonelist, sc);
+		if (file_first) {
+			sc->may_swap = 1;
+			file_first = false;
+		}
 
 		if (sc->nr_reclaimed >= sc->nr_to_reclaim)
 			break;
@@ -6657,6 +6671,21 @@ static void kswapd_try_to_sleep(pg_data_t *pgdat, int alloc_order, int reclaim_o
  * If there are applications that are active memory-allocators
  * (most normal use), this basically shouldn't matter.
  */
+/* elish CPU7 is the prime core. Keep the other clusters available. */
+static void elish_bind_kswapd(struct task_struct *task, const struct cpumask *mask)
+{
+	cpumask_t allowed;
+
+	if (!task)
+		return;
+	cpumask_copy(&allowed, mask);
+	if (nr_cpu_ids == 8)
+		cpumask_clear_cpu(7, &allowed);
+	if (!cpumask_intersects(&allowed, cpu_online_mask) ||
+	    set_cpus_allowed_ptr(task, &allowed))
+		set_cpus_allowed_ptr(task, mask);
+}
+
 static int kswapd(void *p)
 {
 	unsigned int alloc_order, reclaim_order;
@@ -6670,7 +6699,7 @@ static int kswapd(void *p)
 	const struct cpumask *cpumask = cpumask_of_node(pgdat->node_id);
 
 	if (!cpumask_empty(cpumask))
-		set_cpus_allowed_ptr(tsk, cpumask);
+		elish_bind_kswapd(tsk, cpumask);
 	current->reclaim_state = &reclaim_state;
 
 	/*
@@ -6887,7 +6916,7 @@ static int kswapd_cpu_online(unsigned int cpu)
 		if (cpumask_any_and(cpu_online_mask, mask) < nr_cpu_ids) {
 			for (hid = 0; hid < nr_threads; hid++) {
 				/* One of our CPUs online: restore mask */
-				set_cpus_allowed_ptr(pgdat->kswapd[hid], mask);
+				elish_bind_kswapd(pgdat->kswapd[hid], mask);
 			}
 		}
 	}

@@ -204,6 +204,10 @@ static int memcomp_decompress_page(struct memcomp_slot *slot, struct page *page)
 	unsigned int len = PAGE_SIZE;
 	int ret = 0;
 
+	/* A base can stay live across many dependent faults. */
+	WRITE_ONCE(slot->born, jiffies);
+	if (slot->base)
+		WRITE_ONCE(slot->base->born, jiffies);
 	mutex_lock(&mc_read_lock);
 	if (slot->base)
 		ret = mc_read_piece(slot->base, mc_read_buf);
@@ -277,7 +281,7 @@ static void mc_cold_batch(void)
 			break;
 		}
 		cursor++;
-		if (time_before(jiffies, slot->born + 30 * HZ) ||
+		if (time_before(jiffies, READ_ONCE(slot->born) + 30 * HZ) ||
 		    !atomic_inc_not_zero(&slot->refs)) {
 			spin_unlock(&memcomp_idr_lock);
 			continue;
@@ -295,6 +299,9 @@ static void mc_cold_batch(void)
 static void mc_write_batch(struct work_struct *work)
 {
 	static int cursor;
+	static unsigned long reset_at;
+	static unsigned int issued;
+	unsigned int limit = READ_ONCE(mc_wb_per_hour);
 	struct memcomp_slot *batch[32], *slot;
 	struct file *file;
 	struct page *p;
@@ -302,7 +309,13 @@ static void mc_write_batch(struct work_struct *work)
 
 	if (mc_zread)
 		mc_cold_batch();
-	if (!READ_ONCE(mc_writeback) || get_nr_swap_pages() < 32)
+	if (!READ_ONCE(mc_writeback) || !limit || get_nr_swap_pages() < 32)
+		return;
+	if (!reset_at || time_after_eq(jiffies, reset_at)) {
+		reset_at = jiffies + 3600 * HZ;
+		issued = 0;
+	}
+	if (issued >= limit)
 		return;
 	spin_lock(&memcomp_idr_lock);
 	while (walked++ < 256 && n < ARRAY_SIZE(batch)) {
@@ -312,7 +325,7 @@ static void mc_write_batch(struct work_struct *work)
 			break;
 		}
 		cursor++;
-		if (time_before(jiffies, slot->born + 30 * HZ) ||
+		if (time_before(jiffies, READ_ONCE(slot->born) + 30 * HZ) ||
 		    !slot->handle || slot->cold_len || slot->bytes > PAGE_SIZE - used ||
 		    !atomic_inc_not_zero(&slot->refs))
 			continue;
@@ -358,6 +371,7 @@ static void mc_write_batch(struct work_struct *work)
 		atomic64_inc(&mc_wb);
 		used += slot->bytes;
 	}
+	issued++;
 	set_page_dirty(p);
 	unlock_page(p);
 	put_page(p);

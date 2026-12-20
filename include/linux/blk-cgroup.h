@@ -49,6 +49,9 @@ struct blkcg_gq;
 struct blkcg {
 	struct cgroup_subsys_state	css;
 	u8 prio_class;
+#ifdef CONFIG_MQ_IOSCHED_DEADLINE
+	atomic64_t dd_events[2][2];
+#endif
 	spinlock_t			lock;
 
 	struct radix_tree_root		blkg_tree;

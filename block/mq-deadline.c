@@ -32,6 +32,19 @@ static const int writes_starved = 2;    /* max times reads can starve a write */
 static const int fifo_batch = 16;       /* # of sequential requests treated as one
 				     by the above parameters. For throughput. */
 
+#include <linux/blk-cgroup.h>
+
+static inline void dd_account_event(struct request *rq, int dispatch)
+{
+#ifdef CONFIG_BLK_CGROUP
+	if (rq && rq->bio && rq->bio->bi_css) {
+		struct blkcg *cg = css_to_blkcg(rq->bio->bi_css);
+
+		atomic64_inc(&cg->dd_events[dispatch][rq_data_dir(rq)]);
+	}
+#endif
+}
+
 struct deadline_data {
 	/*
 	 * run time data
@@ -384,6 +397,7 @@ static struct request *dd_dispatch_request(struct blk_mq_hw_ctx *hctx)
 
 	spin_lock(&dd->lock);
 	rq = __dd_dispatch_request(dd);
+	dd_account_event(rq, 1);
 	spin_unlock(&dd->lock);
 
 	return rq;
@@ -495,6 +509,7 @@ static void dd_insert_request(struct blk_mq_hw_ctx *hctx, struct request *rq,
 		return;
 
 	blk_mq_sched_request_inserted(rq);
+	dd_account_event(rq, 0);
 
 	if (at_head || blk_rq_is_passthrough(rq)) {
 		if (at_head)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compile V6 with the existing protections, without building a flash package.
+# Compile V7 with the existing protections, without building a flash package.
 set -euo pipefail
 toolchain="${HOME}/zyc-clang/bin"
 test -x "$toolchain/clang"
@@ -59,21 +59,21 @@ if grep -Eq '^CONFIG_FUSE_BPF=[ym]$' out/.config; then
     echo "FUSE_BPF must stay disabled (breaks /Android/data on FUSE)" >&2
     exit 1
 fi
-make "${args[@]}" -j"$(nproc)" -k fs/proc/task_mmu.o block/blk-iocost.o block/blk-cgroup.o block/blk-core.o \
+make "${args[@]}" -j"$(nproc)" -k mm/memory.o mm/filemap.o mm/vmscan.o drivers/android/binder.o block/mq-deadline.o fs/f2fs/segment.o fs/f2fs/sysfs.o fs/f2fs/checkpoint.o fs/proc/task_mmu.o block/blk-iocost.o block/blk-cgroup.o block/blk-core.o \
     kernel/rcu/tree.o block/adios.o block/bfq-iosched.o block/kyber-iosched.o fs/fuse/ \
     mm/huge_memory.o mm/khugepaged.o mm/memcomp.o mm/swapfile.o kernel/sched/cpufreq_schedutil.o \
     kernel/sched/cpufreq_rtx_xzr.o kernel/sched/cpufreq_walt.o kernel/sched/walt.o
 make "${args[@]}" -j"$(nproc)"
 test -s out/arch/arm64/boot/Image
-mkdir -p v6-validation
-cp out/arch/arm64/boot/Image v6-validation/Image
-cp out/.config v6-validation/kernel.config
-git rev-parse HEAD > v6-validation/source-commit.txt
-cat > v6-validation/README.txt <<'V6README'
+mkdir -p v7-validation
+cp out/arch/arm64/boot/Image v7-validation/Image
+cp out/.config v7-validation/kernel.config
+git rev-parse HEAD > v7-validation/source-commit.txt
+cat > v7-validation/README.txt <<'V7README'
 Compile-only verification, not a flash package. Image is a raw kernel,
 with no boot image, signing keys, installer, ramdisk or root payload.
 CFI enforcing, SELinux and Baseband Guard retained. No KernelSU added.
-V6README
-(cd v6-validation && sha256sum Image kernel.config source-commit.txt > SHA256SUMS)
+V7README
+(cd v7-validation && sha256sum Image kernel.config source-commit.txt > SHA256SUMS)
 # The already authorized build workflow collects ZIPs. This one contains only build files.
-(cd v6-validation && zip -q -0 "../elish-V6-CI-VERIFICATION-NOT-FLASHABLE.zip" Image kernel.config source-commit.txt SHA256SUMS README.txt)
+(cd v7-validation && zip -q -0 "../elish-V7-CI-VERIFICATION-NOT-FLASHABLE.zip" Image kernel.config source-commit.txt SHA256SUMS README.txt)

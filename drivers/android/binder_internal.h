@@ -228,6 +228,7 @@ struct binder_thread {
 
 
 struct binder_transaction {
+	u64 v7_start_ns;
 	int debug_id;
 	struct binder_work work;
 	struct binder_thread *from;
