@@ -91,6 +91,14 @@ config IOSCHED_BFQ
 	real-time applications.  Details in
 	Documentation/block/bfq-iosched.txt
 
+config MQ_IOSCHED_SSG
+	bool "Samsung Generic I/O scheduler"
+	depends on BLK_CGROUP
+
+config MQ_IOSCHED_SSG_CGROUP
+	bool "Samsung Generic I/O cgroup depth control"
+	depends on MQ_IOSCHED_SSG && BLK_CGROUP
+
 config BFQ_GROUP_IOSCHED
        bool "BFQ hierarchical scheduling support"
        depends on IOSCHED_BFQ && BLK_CGROUP

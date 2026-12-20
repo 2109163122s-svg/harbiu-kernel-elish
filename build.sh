@@ -202,6 +202,7 @@ scripts/config --file out/.config \
     -e REKERNEL \
     -e REKERNEL_NETWORK
 
+make $MAKE_ARGS -j$(nproc) -k block/ssg-iosched.o block/ssg-cgroup.o net/ipv4/tcp_roccet.o || exit 1
 make $MAKE_ARGS -j$(nproc)
 
 
