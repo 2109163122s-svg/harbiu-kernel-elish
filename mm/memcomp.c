@@ -36,13 +36,24 @@
 #include <linux/vmstat.h>
 #include <linux/vm_event_item.h>
 
+#include <linux/shrinker.h>
+#include <linux/shmem_fs.h>
+#include <linux/file.h>
+#include <linux/jhash.h>
+#include <linux/moduleparam.h>
+#include <linux/workqueue.h>
 #include "internal.h"
 
 struct memcomp_slot {
 	atomic_t refs;
 	unsigned long token;
 	unsigned long handle;
-	u32 csize;
+	u32 csize, offset, bytes;
+	struct memcomp_slot *base;
+	struct file *backing;
+	pgoff_t index;
+	unsigned long born;
+	spinlock_t payload_lock;
 	void *snapshot; /* owned by the locked page until unmap completes */
 	struct rcu_head rcu;
 };
@@ -63,7 +74,30 @@ struct memcomp_restore_arg {
 
 static DEFINE_IDR(memcomp_idr);
 static DEFINE_SPINLOCK(memcomp_idr_lock);
-static DEFINE_MUTEX(memcomp_comp_lock);
+#define MC_CTXS 3
+struct mc_ctx {
+	struct crypto_comp *tfm;
+	void *buf;
+	atomic_t busy;
+};
+static struct mc_ctx mc_ctx[MC_CTXS];
+static DEFINE_MUTEX(mc_read_lock);
+static void *mc_read_buf;
+static struct crypto_comp *mc_read_tfm;
+static atomic64_t mc_live, mc_bytes, mc_dup, mc_delta, mc_miss, mc_skip, mc_wb;
+static atomic64_t mc_attempt[2], mc_ns[2], mc_fallback[2];
+static unsigned long mc_candidates[256];
+static bool mc_enabled = true, mc_full;
+static unsigned int mc_limit_mb, mc_delay;
+static unsigned long mc_start;
+static bool mc_writeback;
+module_param_named(memcomp_enabled, mc_enabled, bool, 0600);
+module_param_named(memcomp_limit_mb, mc_limit_mb, uint, 0600);
+module_param_named(memcomp_delay, mc_delay, uint, 0400);
+module_param_named(memcomp_writeback, mc_writeback, bool, 0600);
+static void mc_write_batch(struct work_struct *work);
+static DECLARE_WORK(mc_work, mc_write_batch);
+static unsigned long mc_next_batch;
 static struct kmem_cache *memcomp_slot_cache;
 static struct zs_pool *memcomp_pool;
 static struct crypto_comp *memcomp_tfm;
@@ -105,13 +139,41 @@ static void memcomp_slot_put(struct memcomp_slot *slot)
 	idr_remove(&memcomp_idr, slot->token);
 	spin_unlock(&memcomp_idr_lock);
 
-	zs_free(memcomp_pool, slot->handle);
+	if (slot->handle) {
+		zs_free(memcomp_pool, slot->handle);
+		atomic64_sub(slot->bytes, &mc_bytes);
+	}
+	if (slot->backing)
+		fput(slot->backing);
+	if (slot->base)
+		memcomp_slot_put(slot->base);
+	atomic64_dec(&mc_live);
 	call_rcu(&slot->rcu, memcomp_slot_free_rcu);
 }
 
 bool memcomp_available(void)
 {
-	return READ_ONCE(memcomp_ready);
+	unsigned long pages, limit;
+
+	if (!smp_load_acquire(&memcomp_ready) || !READ_ONCE(mc_enabled) ||
+	    time_before(jiffies, mc_start))
+		return false;
+	limit = READ_ONCE(mc_limit_mb);
+	limit = limit ? min(totalram_pages / 2, limit << (20 - PAGE_SHIFT)) :
+			totalram_pages / 8;
+	pages = zs_get_total_pages(memcomp_pool) +
+		(atomic64_read(&mc_live) * sizeof(struct memcomp_slot) >> PAGE_SHIFT);
+	if (pages >= limit) {
+		WRITE_ONCE(mc_full, true);
+		if (READ_ONCE(mc_writeback) && get_nr_swap_pages() > 32 &&
+		    time_after_eq(jiffies, READ_ONCE(mc_next_batch))) {
+			WRITE_ONCE(mc_next_batch, jiffies + HZ);
+			schedule_work(&mc_work);
+		}
+	} else if (pages < limit - limit / 8) {
+		WRITE_ONCE(mc_full, false);
+	}
+	return !READ_ONCE(mc_full);
 }
 
 bool memcomp_token_get(unsigned long token)
@@ -138,126 +200,7 @@ void memcomp_token_put(unsigned long token)
 	memcomp_slot_put(slot);
 }
 
-static int memcomp_compress_page(void *src, void *out,
-				 unsigned int *outlen)
-{
-	unsigned int dlen = PAGE_SIZE;
-	int ret;
-
-	if (!src)
-		return -EINVAL;
-
-	mutex_lock(&memcomp_comp_lock);
-	ret = crypto_comp_compress(memcomp_tfm, src, PAGE_SIZE, out, &dlen);
-	mutex_unlock(&memcomp_comp_lock);
-
-	if (ret || !dlen || dlen >= PAGE_SIZE)
-		return -E2BIG;
-
-	*outlen = dlen;
-	return 0;
-}
-
-static int memcomp_decompress_page(struct memcomp_slot *slot, struct page *page)
-{
-	void *tmp;
-	void *src;
-	void *dst = page_address(page);
-	unsigned int dlen = PAGE_SIZE;
-	int ret;
-
-	if (!dst)
-		return -EINVAL;
-
-	tmp = kmalloc(PAGE_SIZE, GFP_KERNEL);
-	if (!tmp)
-		return -ENOMEM;
-
-	src = zs_map_object(memcomp_pool, slot->handle, ZS_MM_RO);
-	memcpy(tmp, src, slot->csize);
-	zs_unmap_object(memcomp_pool, slot->handle);
-
-	mutex_lock(&memcomp_comp_lock);
-	ret = crypto_comp_decompress(memcomp_tfm, tmp, slot->csize, dst, &dlen);
-	mutex_unlock(&memcomp_comp_lock);
-
-	kfree(tmp);
-
-	if (ret || dlen != PAGE_SIZE)
-		return -EIO;
-	return 0;
-}
-
-static int memcomp_store_snapshot(struct page *page, void *snapshot)
-{
-	struct memcomp_slot *slot;
-	void *cbuf;
-	void *dst;
-	unsigned long handle;
-	unsigned long token = 0;
-	unsigned int clen;
-	int id;
-
-	cbuf = kmalloc(PAGE_SIZE, GFP_ATOMIC);
-	if (!cbuf)
-		return -ENOMEM;
-
-	if (memcomp_compress_page(snapshot, cbuf, &clen)) {
-		kfree(cbuf);
-		atomic64_inc(&memcomp_stat.failed);
-		return -E2BIG;
-	}
-
-	handle = zs_malloc(memcomp_pool, clen, GFP_ATOMIC);
-	if (!handle) {
-		kfree(cbuf);
-		atomic64_inc(&memcomp_stat.failed);
-		return -ENOMEM;
-	}
-
-	dst = zs_map_object(memcomp_pool, handle, ZS_MM_WO);
-	memcpy(dst, cbuf, clen);
-	zs_unmap_object(memcomp_pool, handle);
-	kfree(cbuf);
-
-	slot = kmem_cache_alloc(memcomp_slot_cache, GFP_ATOMIC);
-	if (!slot) {
-		zs_free(memcomp_pool, handle);
-		atomic64_inc(&memcomp_stat.failed);
-		return -ENOMEM;
-	}
-
-	memset(slot, 0, sizeof(*slot));
-	slot->snapshot = snapshot;
-	slot->handle = handle;
-	slot->csize = clen;
-	atomic_set(&slot->refs, 1);	/* owner reference */
-
-	idr_preload(GFP_ATOMIC);
-	spin_lock(&memcomp_idr_lock);
-	id = idr_alloc(&memcomp_idr, slot, 1, 0, GFP_ATOMIC);
-	if (id > 0) {
-		slot->token = (unsigned long)id;
-		token = (unsigned long)id;
-	}
-	spin_unlock(&memcomp_idr_lock);
-	idr_preload_end();
-
-	if (id <= 0) {
-		kmem_cache_free(memcomp_slot_cache, slot);
-		zs_free(memcomp_pool, handle);
-		atomic64_inc(&memcomp_stat.failed);
-		return -ENOMEM;
-	}
-
-	set_page_private(page, token);
-	SetPageMemcomp(page);
-
-	atomic64_inc(&memcomp_stat.stored);
-	atomic64_add(PAGE_SIZE, &memcomp_stat.logical_bytes);
-	atomic64_add(clen, &memcomp_stat.compressed_bytes);
-	return 0;
-}
+#include "memcomp_payload.h"
 
 int memcomp_prepare_page(struct page *page)
 {
@@ -278,7 +221,16 @@ int memcomp_prepare_page(struct page *page)
 	snapshot = kmemdup(page_address(page), PAGE_SIZE, GFP_NOWAIT);
 	if (!snapshot)
 		return -ENOMEM;
-	ret = memcomp_store_snapshot(page, snapshot);
+	{
+		int bg = !!current_is_kswapd();
+		u64 start = ktime_get_ns();
+
+		ret = memcomp_store_snapshot(page, snapshot, bg);
+		atomic64_inc(&mc_attempt[bg]);
+		atomic64_add(ktime_get_ns() - start, &mc_ns[bg]);
+		if (ret)
+			atomic64_inc(&mc_fallback[bg]);
+	}
 	if (ret)
 		kfree(snapshot);
 	return ret;
@@ -533,6 +485,15 @@ static ssize_t memcomp_stat_show(struct kobject *kobj,
 			 (unsigned long long)atomic64_read(&memcomp_stat.compressed_bytes));
 	len += scnprintf(buf + len, PAGE_SIZE - len,
 			 "pool_bytes %lu\n", pool_bytes);
+	len += scnprintf(buf + len, PAGE_SIZE - len,
+		"live_slots %lld\nresident_payload_bytes %lld\ndedup %lld\ndelta %lld\n"
+		"context_miss %lld\nincompressible %lld\nbacked %lld\n"
+		"direct_attempt_ns_fallback %lld %lld %lld\nkswapd_attempt_ns_fallback %lld %lld %lld\n",
+		atomic64_read(&mc_live), atomic64_read(&mc_bytes), atomic64_read(&mc_dup),
+		atomic64_read(&mc_delta), atomic64_read(&mc_miss), atomic64_read(&mc_skip),
+		atomic64_read(&mc_wb), atomic64_read(&mc_attempt[0]), atomic64_read(&mc_ns[0]),
+		atomic64_read(&mc_fallback[0]), atomic64_read(&mc_attempt[1]),
+		atomic64_read(&mc_ns[1]), atomic64_read(&mc_fallback[1]));
 	return len;
 }
 
@@ -618,6 +579,28 @@ got_comp:
 	}
 
 	memcomp_comp_name = memcomp_active_compressor;
+	mc_read_tfm = crypto_alloc_comp(memcomp_comp_name, 0, 0);
+	mc_read_buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
+	if (IS_ERR(mc_read_tfm) || !mc_read_buf) {
+		if (!IS_ERR(mc_read_tfm))
+			crypto_free_comp(mc_read_tfm);
+		kfree(mc_read_buf);
+		kmem_cache_destroy(memcomp_slot_cache);
+		zs_destroy_pool(memcomp_pool);
+		crypto_free_comp(memcomp_tfm);
+		return -ENOMEM;
+	}
+	for (i = 0; i < MC_CTXS; i++) {
+		mc_ctx[i].tfm = i ? crypto_alloc_comp(memcomp_comp_name, 0, 0) : memcomp_tfm;
+		if (IS_ERR(mc_ctx[i].tfm)) {
+			mc_ctx[i].tfm = NULL;
+			break;
+		}
+		mc_ctx[i].buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
+	}
+	mc_start = jiffies + min(mc_delay, 3600U) * HZ;
+	if (register_shrinker(&mc_shrinker))
+		pr_warn("idle context reclaim unavailable\n");
 
 	if (!sysfs_create_group(mm_kobj, &memcomp_attr_group))
 		pr_info("initialized with compressor %s\n",
@@ -626,7 +609,7 @@ got_comp:
 		pr_warn("initialized with compressor %s, sysfs group failed\n",
 			memcomp_active_compressor);
 
-	WRITE_ONCE(memcomp_ready, true);
+	smp_store_release(&memcomp_ready, true);
 	return 0;
 }
 late_initcall(memcomp_init);
