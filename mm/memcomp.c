@@ -32,6 +32,9 @@
 #include <linux/atomic.h>
 #include <linux/highmem.h>
 #include <linux/delayacct.h>
+#include <linux/init.h>
+#include <linux/vmstat.h>
+#include <linux/vm_event_item.h>
 
 #include "internal.h"
 
