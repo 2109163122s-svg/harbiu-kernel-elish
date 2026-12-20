@@ -35,11 +35,11 @@ args=(ARCH=arm64 SUBARCH=arm64 O=out "CC=ccache clang" HOSTCC=clang
       CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
       LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip)
 make "${args[@]}" elish_defconfig
-scripts/config --file out/.config -e BBG -d KSU -d KPM -d CFI_PERMISSIVE -d PAGE_REPORTING
+scripts/config --file out/.config -e BBG -d KSU -d KPM -d CFI_PERMISSIVE -d PAGE_REPORTING -d FUSE_BPF
 make "${args[@]}" olddefconfig
 require_enabled=(
     CFI_CLANG SECURITY_SELINUX BBG BLK_CGROUP_IOCOST BLK_CGROUP_IOPRIO RCU_LAZY
-    TRANSPARENT_HUGEPAGE TRANSPARENT_HUGEPAGE_MADVISE FUSE_BPF IOSCHED_BFQ BFQ_GROUP_IOSCHED
+    TRANSPARENT_HUGEPAGE TRANSPARENT_HUGEPAGE_MADVISE IOSCHED_BFQ BFQ_GROUP_IOSCHED
     MQ_IOSCHED_KYBER MQ_IOSCHED_ADIOS CRYPTO_ZSTD THP_SWAP MEMCOMP LRU_GEN LRU_GEN_ENABLED
     DAMON DAMON_VADDR DAMON_PADDR DAMON_SYSFS DAMON_RECLAIM DAMON_LRU_SORT
     REKERNEL REKERNEL_NETWORK IOSCHED_DEADLINE BOEFFLA_WL_BLOCKER MI_LAUNCH_BOOST FSCK_BOOST TCP_CONG_ROCCET
@@ -53,6 +53,10 @@ done
 grep -qx 'CONFIG_UCLAMP_BUCKETS_COUNT=20' out/.config
 if grep -Eq '^CONFIG_(KSU|KPM|PAGE_REPORTING|CFI_PERMISSIVE)=[ym]$' out/.config; then
     echo "Unexpected root, page reporting or permissive CFI configuration" >&2
+    exit 1
+fi
+if grep -Eq '^CONFIG_FUSE_BPF=[ym]$' out/.config; then
+    echo "FUSE_BPF must stay disabled (breaks /Android/data on FUSE)" >&2
     exit 1
 fi
 make "${args[@]}" -j"$(nproc)" -k fs/proc/task_mmu.o block/blk-iocost.o block/blk-cgroup.o block/blk-core.o \
