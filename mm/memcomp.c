@@ -299,8 +299,8 @@ static bool memcomp_restore_one(struct page *page, struct vm_area_struct *vma,
 		goto out;
 
 	get_page(page);
-	inc_mm_counter_fast(mm, MM_ANONPAGES);
-	dec_mm_counter_fast(mm, MM_SWAPENTS);
+	inc_mm_counter(mm, MM_ANONPAGES);
+	dec_mm_counter(mm, MM_SWAPENTS);
 
 	newpte = mk_pte(page, vma->vm_page_prot);
 	/* Keep COW semantics: restored mappings start read-only. */
@@ -410,8 +410,8 @@ unsigned int memcomp_do_swap_page(struct vm_fault *vmf, unsigned long token)
 		return 0;
 	}
 
-	inc_mm_counter_fast(mm, MM_ANONPAGES);
-	dec_mm_counter_fast(mm, MM_SWAPENTS);
+	inc_mm_counter(mm, MM_ANONPAGES);
+	dec_mm_counter(mm, MM_SWAPENTS);
 
 	pte = mk_pte(page, vmf->vma_page_prot);
 	if (vmf->flags & FAULT_FLAG_WRITE) {
