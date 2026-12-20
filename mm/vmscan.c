@@ -20,6 +20,7 @@
 #include <linux/gfp.h>
 #include <linux/kernel_stat.h>
 #include <linux/swap.h>
+#include <linux/memcomp.h>
 #include <linux/pagemap.h>
 #include <linux/init.h>
 #include <linux/highmem.h>
@@ -359,7 +360,7 @@ unsigned long zone_reclaimable_pages(struct zone *zone)
 
 	nr = zone_page_state_snapshot(zone, NR_ZONE_INACTIVE_FILE) +
 		zone_page_state_snapshot(zone, NR_ZONE_ACTIVE_FILE);
-	if (get_nr_swap_pages() > 0
+	if (get_nr_swap_pages() > 0 || memcomp_available()
 			|| IS_ENABLED(CONFIG_HAVE_LOW_MEMORY_KILLER))
 		nr += zone_page_state_snapshot(zone, NR_ZONE_INACTIVE_ANON) +
 			zone_page_state_snapshot(zone, NR_ZONE_ACTIVE_ANON);
@@ -1178,6 +1179,7 @@ static unsigned long shrink_page_list(struct list_head *page_list,
 		int may_enter_fs;
 		enum page_references references = PAGEREF_RECLAIM;
 		bool dirty, writeback;
+		bool memcomp_pending = false;
 
 		cond_resched();
 
@@ -1353,24 +1355,30 @@ static unsigned long shrink_page_list(struct list_head *page_list,
 								    page_list))
 						goto activate_locked;
 				}
-				if (!add_to_swap(page)) {
-					if (!PageTransHuge(page))
-						goto activate_locked;
-					/* Fallback to swap normal pages */
-					if (split_huge_page_to_list(page,
-								    page_list))
-						goto activate_locked;
+				if (sc->may_swap && !PageTransCompound(page) &&
+				    memcomp_prepare_page(page) == 0) {
+					memcomp_pending = true;
+					mapping = page_mapping(page);
+				} else {
+					if (!add_to_swap(page)) {
+						if (!PageTransHuge(page))
+							goto activate_locked;
+						/* Fallback to swap normal pages */
+						if (split_huge_page_to_list(page,
+									    page_list))
+							goto activate_locked;
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
-					count_vm_event(THP_SWPOUT_FALLBACK);
+						count_vm_event(THP_SWPOUT_FALLBACK);
 #endif
-					if (!add_to_swap(page))
-						goto activate_locked;
+						if (!add_to_swap(page))
+							goto activate_locked;
+					}
+
+					may_enter_fs = 1;
+
+					/* Adding to swap updated mapping */
+					mapping = page_mapping(page);
 				}
-
-				may_enter_fs = 1;
-
-				/* Adding to swap updated mapping */
-				mapping = page_mapping(page);
 			}
 		} else if (unlikely(PageTransHuge(page))) {
 			/* Split file THP */
@@ -1388,10 +1396,17 @@ static unsigned long shrink_page_list(struct list_head *page_list,
 			if (unlikely(PageTransHuge(page)))
 				flags |= TTU_SPLIT_HUGE_PMD;
 			if (!try_to_unmap(page, flags, sc->target_vma)) {
+				if (memcomp_pending) {
+					memcomp_abort_page(page);
+					memcomp_pending = false;
+				}
 				nr_unmap_fail++;
 				goto activate_locked;
 			}
 		}
+
+		if (memcomp_pending)
+			goto memcomp_reclaim;
 
 		if (PageDirty(page)) {
 			/*
@@ -1500,7 +1515,24 @@ static unsigned long shrink_page_list(struct list_head *page_list,
 			}
 		}
 
-		if (PageAnon(page) && !PageSwapBacked(page)) {
+memcomp_reclaim:
+		if (memcomp_pending) {
+			if (!page_ref_freeze(page, 1)) {
+				/*
+				 * A reference escaped while we were unmapping.
+				 * Put the page back into every mapping.
+				 */
+				memcomp_abort_page(page);
+				memcomp_pending = false;
+				goto keep_locked;
+			}
+			ClearPageDirty(page);
+			ClearPageWorkingset(page);
+			ClearPageReferenced(page);
+			ClearPageActive(page);
+			memcomp_complete_page(page);
+			memcomp_pending = false;
+		} else if (PageAnon(page) && !PageSwapBacked(page)) {
 			/* follow __remove_mapping for reference */
 			if (!page_ref_freeze(page, 1))
 				goto keep_locked;
@@ -2313,7 +2345,7 @@ static bool inactive_list_is_low(struct lruvec *lruvec, bool file,
 	 * If we don't have swap space, anonymous page deactivation
 	 * is pointless.
 	 */
-	if (!file && !total_swap_pages)
+	if (!file && !total_swap_pages && !memcomp_available())
 		return false;
 
 	inactive = lruvec_lru_size(lruvec, inactive_lru, sc->reclaim_idx);
@@ -2388,7 +2420,8 @@ static void get_scan_count(struct lruvec *lruvec, struct mem_cgroup *memcg,
 	enum lru_list lru;
 
 	/* If we have no swap space, do not bother scanning anon pages. */
-	if (!sc->may_swap || mem_cgroup_get_nr_swap_pages(memcg) <= 0) {
+	if (!sc->may_swap ||
+	    (mem_cgroup_get_nr_swap_pages(memcg) <= 0 && !memcomp_available())) {
 		scan_balance = SCAN_FILE;
 		goto out;
 	}
@@ -2664,7 +2697,8 @@ static int get_swappiness(struct lruvec *lruvec, struct scan_control *sc)
 {
 	struct mem_cgroup *memcg = lruvec_memcg(lruvec);
 
-	if (mem_cgroup_get_nr_swap_pages(memcg) < MIN_LRU_BATCH)
+	if (mem_cgroup_get_nr_swap_pages(memcg) < MIN_LRU_BATCH &&
+	    !memcomp_available())
 		return 0;
 
 	return mem_cgroup_swappiness(memcg);
@@ -5413,7 +5447,7 @@ static inline bool should_continue_reclaim(struct pglist_data *pgdat,
 	 */
 	pages_for_compaction = compact_gap(sc->order);
 	inactive_lru_pages = node_page_state(pgdat, NR_INACTIVE_FILE);
-	if (get_nr_swap_pages() > 0)
+	if (get_nr_swap_pages() > 0 || memcomp_available())
 		inactive_lru_pages += node_page_state(pgdat, NR_INACTIVE_ANON);
 	if (sc->nr_reclaimed < pages_for_compaction &&
 			inactive_lru_pages > pages_for_compaction)
@@ -6132,7 +6166,7 @@ static void age_active_anon(struct pglist_data *pgdat,
 		return;
 	}
 
-	if (!total_swap_pages)
+	if (!total_swap_pages && !memcomp_available())
 		return;
 
 	memcg = mem_cgroup_iter(NULL, NULL, NULL);

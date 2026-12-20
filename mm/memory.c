@@ -40,6 +40,7 @@
 
 #include <linux/kernel_stat.h>
 #include <linux/mm.h>
+#include <linux/memcomp.h>
 #include <linux/mm_inline.h>
 #include <linux/xarray.h>
 #include <linux/sched/mm.h>
@@ -758,6 +759,10 @@ copy_one_pte(struct mm_struct *dst_mm, struct mm_struct *src_mm,
 				spin_unlock(&mmlist_lock);
 			}
 			rss[MM_SWAPENTS]++;
+		} else if (is_memcomp_entry(entry)) {
+			if (!memcomp_token_get(swp_offset(entry)))
+				return entry.val;
+			rss[MM_SWAPENTS]++;
 		} else if (is_migration_entry(entry)) {
 			page = migration_entry_to_page(entry);
 
@@ -1177,6 +1182,8 @@ again:
 			/* Genuine swap entry, hence a private anon page */
 			if (!should_zap_cows(details))
 				continue;
+			rss[MM_SWAPENTS]--;
+		} else if (is_memcomp_entry(entry)) {
 			rss[MM_SWAPENTS]--;
 		} else if (is_migration_entry(entry)) {
 			struct page *page;
@@ -2916,6 +2923,9 @@ vm_fault_t do_swap_page(struct vm_fault *vmf)
 		goto out;
 
 	entry = pte_to_swp_entry(vmf->orig_pte);
+	if (is_memcomp_entry(entry))
+		return (vm_fault_t)memcomp_do_swap_page(vmf,
+							swp_offset(entry));
 	if (unlikely(non_swap_entry(entry))) {
 		if (is_migration_entry(entry)) {
 			migration_entry_wait(vma->vm_mm, vmf->pmd,

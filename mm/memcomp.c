@@ -1,0 +1,573 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * memcomp - in-memory compression of reclaimed anonymous pages.
+ *
+ * 4.19 backport (reduced scope): order-0 anonymous pages, synchronous
+ * compression using the kernel crypto compression API, zsmalloc payload
+ * storage, a non-swap PTE entry type carrying a token, and a sysfs
+ * /sys/kernel/mm/memcomp/{compressor,stat} interface.
+ *
+ * Not included in this reduced backport: shmem/tmpfs, real-swap writeback,
+ * asynchronous compression, large folios/THP, memcg source accounting,
+ * precise mincore residency.  CONFIG_ZRAM must be disabled: memcomp uses
+ * its own PTE entry type and a zsmalloc pool.
+ */
+
+#define pr_fmt(fmt) "memcomp: " fmt
+
+#include <linux/mm.h>
+#include <linux/mm_types.h>
+#include <linux/rmap.h>
+#include <linux/swap.h>
+#include <linux/swapops.h>
+#include <linux/memcomp.h>
+#include <linux/zsmalloc.h>
+#include <linux/crypto.h>
+#include <linux/idr.h>
+#include <linux/slab.h>
+#include <linux/rcupdate.h>
+#include <linux/mutex.h>
+#include <linux/kobject.h>
+#include <linux/sysfs.h>
+#include <linux/atomic.h>
+#include <linux/highmem.h>
+#include <linux/delayacct.h>
+
+#include "internal.h"
+
+struct memcomp_slot {
+	atomic_t refs;
+	unsigned long token;
+	unsigned long handle;
+	u32 csize;
+	struct rcu_head rcu;
+};
+
+struct memcomp_stats {
+	atomic64_t stored;
+	atomic64_t loaded;
+	atomic64_t aborted;
+	atomic64_t failed;
+	atomic64_t logical_bytes;
+	atomic64_t compressed_bytes;
+};
+
+struct memcomp_restore_arg {
+	struct page *page;
+	unsigned long token;
+};
+
+static DEFINE_IDR(memcomp_idr);
+static DEFINE_SPINLOCK(memcomp_idr_lock);
+static DEFINE_MUTEX(memcomp_comp_lock);
+static struct kmem_cache *memcomp_slot_cache;
+static struct zs_pool *memcomp_pool;
+static struct crypto_comp *memcomp_tfm;
+static const char *memcomp_comp_name;
+static struct memcomp_stats memcomp_stat;
+static bool memcomp_ready __read_mostly;
+
+static char memcomp_boot_compressor[CRYPTO_MAX_ALG_NAME];
+static char memcomp_active_compressor[CRYPTO_MAX_ALG_NAME];
+
+static void memcomp_slot_free_rcu(struct rcu_head *head)
+{
+	struct memcomp_slot *slot = container_of(head, struct memcomp_slot, rcu);
+
+	kmem_cache_free(memcomp_slot_cache, slot);
+}
+
+static struct memcomp_slot *memcomp_slot_get(unsigned long token)
+{
+	struct memcomp_slot *slot;
+
+	rcu_read_lock();
+	slot = idr_find(&memcomp_idr, token);
+	if (slot && !atomic_inc_not_zero(&slot->refs))
+		slot = NULL;
+	rcu_read_unlock();
+	return slot;
+}
+
+static void memcomp_slot_put(struct memcomp_slot *slot)
+{
+	if (!slot)
+		return;
+
+	if (!atomic_dec_and_test(&slot->refs))
+		return;
+
+	spin_lock(&memcomp_idr_lock);
+	idr_remove(&memcomp_idr, slot->token);
+	spin_unlock(&memcomp_idr_lock);
+
+	zs_free(memcomp_pool, slot->handle);
+	call_rcu(&slot->rcu, memcomp_slot_free_rcu);
+}
+
+bool memcomp_available(void)
+{
+	return READ_ONCE(memcomp_ready);
+}
+
+bool memcomp_token_get(unsigned long token)
+{
+	struct memcomp_slot *slot = memcomp_slot_get(token);
+
+	if (!slot)
+		return false;
+	/* The reference obtained by memcomp_slot_get() becomes the PTE ref. */
+	return true;
+}
+
+void memcomp_token_put(unsigned long token)
+{
+	struct memcomp_slot *slot = memcomp_slot_get(token);
+
+	if (!slot)
+		return;
+	/*
+	 * Drop the temporary lookup ref and the PTE/owner ref.  The target
+	 * ref is guaranteed to exist while a PTE or an owner is live.
+	 */
+	memcomp_slot_put(slot);
+	memcomp_slot_put(slot);
+}
+
+static int memcomp_compress_page(struct page *page, void *out,
+				 unsigned int *outlen)
+{
+	void *src = page_address(page);
+	unsigned int dlen = PAGE_SIZE;
+	int ret;
+
+	if (!src)
+		return -EINVAL;
+
+	mutex_lock(&memcomp_comp_lock);
+	ret = crypto_comp_compress(memcomp_tfm, src, PAGE_SIZE, out, &dlen);
+	mutex_unlock(&memcomp_comp_lock);
+
+	if (ret || !dlen || dlen >= PAGE_SIZE)
+		return -E2BIG;
+
+	*outlen = dlen;
+	return 0;
+}
+
+static int memcomp_decompress_page(struct memcomp_slot *slot, struct page *page)
+{
+	void *tmp;
+	void *src;
+	void *dst = page_address(page);
+	unsigned int dlen = PAGE_SIZE;
+	int ret;
+
+	if (!dst)
+		return -EINVAL;
+
+	tmp = kmalloc(PAGE_SIZE, GFP_KERNEL);
+	if (!tmp)
+		return -ENOMEM;
+
+	src = zs_map_object(memcomp_pool, slot->handle, ZS_MM_RO);
+	memcpy(tmp, src, slot->csize);
+	zs_unmap_object(memcomp_pool, slot->handle);
+
+	mutex_lock(&memcomp_comp_lock);
+	ret = crypto_comp_decompress(memcomp_tfm, tmp, slot->csize, dst, &dlen);
+	mutex_unlock(&memcomp_comp_lock);
+
+	kfree(tmp);
+
+	if (ret || dlen != PAGE_SIZE)
+		return -EIO;
+	return 0;
+}
+
+int memcomp_prepare_page(struct page *page)
+{
+	struct memcomp_slot *slot;
+	void *cbuf;
+	void *dst;
+	unsigned long handle;
+	unsigned long token = 0;
+	unsigned int clen;
+	int id;
+
+	if (!memcomp_available())
+		return -EOPNOTSUPP;
+
+	if (!page || !PageAnon(page) || !PageSwapBacked(page) ||
+	    PageSwapCache(page) || PageKsm(page) || PageTransCompound(page) ||
+	    PageUnevictable(page) || PageMemcomp(page) || !page_mapped(page))
+		return -EINVAL;
+
+	cbuf = kmalloc(PAGE_SIZE, GFP_ATOMIC);
+	if (!cbuf)
+		return -ENOMEM;
+
+	if (memcomp_compress_page(page, cbuf, &clen)) {
+		kfree(cbuf);
+		atomic64_inc(&memcomp_stat.failed);
+		return -E2BIG;
+	}
+
+	handle = zs_malloc(memcomp_pool, clen, GFP_ATOMIC);
+	if (!handle) {
+		kfree(cbuf);
+		atomic64_inc(&memcomp_stat.failed);
+		return -ENOMEM;
+	}
+
+	dst = zs_map_object(memcomp_pool, handle, ZS_MM_WO);
+	memcpy(dst, cbuf, clen);
+	zs_unmap_object(memcomp_pool, handle);
+	kfree(cbuf);
+
+	slot = kmem_cache_alloc(memcomp_slot_cache, GFP_ATOMIC);
+	if (!slot) {
+		zs_free(memcomp_pool, handle);
+		atomic64_inc(&memcomp_stat.failed);
+		return -ENOMEM;
+	}
+
+	memset(slot, 0, sizeof(*slot));
+	slot->handle = handle;
+	slot->csize = clen;
+	atomic_set(&slot->refs, 1);	/* owner reference */
+
+	idr_preload(GFP_ATOMIC);
+	spin_lock(&memcomp_idr_lock);
+	id = idr_alloc(&memcomp_idr, slot, 1, 0, GFP_ATOMIC);
+	if (id > 0) {
+		slot->token = (unsigned long)id;
+		token = (unsigned long)id;
+	}
+	spin_unlock(&memcomp_idr_lock);
+	idr_preload_end();
+
+	if (id <= 0) {
+		kmem_cache_free(memcomp_slot_cache, slot);
+		zs_free(memcomp_pool, handle);
+		atomic64_inc(&memcomp_stat.failed);
+		return -ENOMEM;
+	}
+
+	set_page_private(page, token);
+	SetPageMemcomp(page);
+
+	atomic64_inc(&memcomp_stat.stored);
+	atomic64_add(PAGE_SIZE, &memcomp_stat.logical_bytes);
+	atomic64_add(clen, &memcomp_stat.compressed_bytes);
+	return 0;
+}
+
+/*
+ * Restore a token PTE found by rmap_walk() back to a present mapping of
+ * @page.  Only PTEs that still carry our token are touched: a concurrent
+ * fault may already have replaced one with a decompressed page.
+ */
+static bool memcomp_restore_one(struct page *page, struct vm_area_struct *vma,
+				unsigned long address, void *data)
+{
+	struct memcomp_restore_arg *arg = data;
+	struct mm_struct *mm = vma->vm_mm;
+	pmd_t *pmd;
+	pte_t *pte;
+	pte_t orig, newpte;
+	spinlock_t *ptl;
+	swp_entry_t entry;
+
+	if (address == -EFAULT)
+		return true;
+
+	pmd = mm_find_pmd(mm, address);
+	if (!pmd)
+		return true;
+
+	pte = pte_offset_map_lock(mm, pmd, address, &ptl);
+	orig = *pte;
+	if (pte_present(orig) || pte_none(orig))
+		goto out;
+
+	entry = pte_to_swp_entry(orig);
+	if (!is_memcomp_entry(entry) || swp_offset(entry) != arg->token)
+		goto out;
+
+	get_page(page);
+	inc_mm_counter_fast(mm, MM_ANONPAGES);
+	dec_mm_counter_fast(mm, MM_SWAPENTS);
+
+	newpte = mk_pte(page, vma->vm_page_prot);
+	/* Keep COW semantics: restored mappings start read-only. */
+	newpte = pte_wrprotect(newpte);
+	if (pte_swp_soft_dirty(orig))
+		newpte = pte_mksoft_dirty(newpte);
+
+	set_pte_at(mm, address, pte, newpte);
+	page_add_anon_rmap(page, vma, address, false);
+	update_mmu_cache(vma, address, pte);
+
+	pte_unmap_unlock(pte, ptl);
+	memcomp_token_put(arg->token);
+	return true;
+out:
+	pte_unmap_unlock(pte, ptl);
+	return true;
+}
+
+void memcomp_abort_page(struct page *page)
+{
+	struct memcomp_restore_arg arg;
+	struct rmap_walk_control rwc;
+	unsigned long token;
+
+	if (!page || !PageMemcomp(page))
+		return;
+
+	token = page_private(page);
+	arg.page = page;
+	arg.token = token;
+
+	memset(&rwc, 0, sizeof(rwc));
+	rwc.rmap_one = memcomp_restore_one;
+	rwc.arg = &arg;
+	rwc.anon_lock = page_lock_anon_vma_read;
+
+	rmap_walk(page, &rwc);
+
+	ClearPageMemcomp(page);
+	set_page_private(page, 0);
+	memcomp_token_put(token);
+	atomic64_inc(&memcomp_stat.aborted);
+}
+
+void memcomp_complete_page(struct page *page)
+{
+	unsigned long token;
+
+	if (!page || !PageMemcomp(page))
+		return;
+
+	token = page_private(page);
+	ClearPageMemcomp(page);
+	set_page_private(page, 0);
+	/* Drop the owner reference; PTE references keep the slot alive. */
+	memcomp_token_put(token);
+}
+
+unsigned int memcomp_do_swap_page(struct vm_fault *vmf, unsigned long token)
+{
+	struct vm_area_struct *vma = vmf->vma;
+	struct mm_struct *mm = vma->vm_mm;
+	struct memcomp_slot *slot;
+	struct mem_cgroup *memcg = NULL;
+	struct page *page;
+	pte_t orig_pte, pte;
+	unsigned int ret = 0;
+
+	slot = memcomp_slot_get(token);
+	if (!slot) {
+		pr_err_ratelimited("fault on unknown token %lu\n", token);
+		return VM_FAULT_SIGBUS;
+	}
+
+	page = alloc_page_vma(GFP_HIGHUSER_MOVABLE, vma, vmf->address);
+	if (!page) {
+		memcomp_slot_put(slot);
+		return VM_FAULT_OOM;
+	}
+
+	if (memcomp_decompress_page(slot, page)) {
+		put_page(page);
+		memcomp_slot_put(slot);
+		atomic64_inc(&memcomp_stat.failed);
+		return VM_FAULT_SIGBUS;
+	}
+
+	if (mem_cgroup_try_charge_delay(page, mm, GFP_KERNEL, &memcg, false)) {
+		put_page(page);
+		memcomp_slot_put(slot);
+		return VM_FAULT_OOM;
+	}
+
+	__SetPageLocked(page);
+	__SetPageSwapBacked(page);
+	__SetPageUptodate(page);
+
+	orig_pte = vmf->orig_pte;
+	vmf->pte = pte_offset_map_lock(mm, vmf->pmd, vmf->address, &vmf->ptl);
+	if (!pte_same(*vmf->pte, orig_pte)) {
+		pte_unmap_unlock(vmf->pte, vmf->ptl);
+		mem_cgroup_cancel_charge(page, memcg, false);
+		unlock_page(page);
+		put_page(page);
+		memcomp_slot_put(slot);
+		return 0;
+	}
+
+	inc_mm_counter_fast(mm, MM_ANONPAGES);
+	dec_mm_counter_fast(mm, MM_SWAPENTS);
+
+	pte = mk_pte(page, vmf->vma_page_prot);
+	if (vmf->flags & FAULT_FLAG_WRITE) {
+		pte = maybe_mkwrite(pte_mkdirty(pte), vmf->vma_flags);
+		vmf->flags &= ~FAULT_FLAG_WRITE;
+		ret |= VM_FAULT_WRITE;
+	}
+	if (pte_swp_soft_dirty(orig_pte))
+		pte = pte_mksoft_dirty(pte);
+
+	set_pte_at(mm, vmf->address, vmf->pte, pte);
+	update_mmu_cache(vma, vmf->address, vmf->pte);
+
+	page_add_new_anon_rmap(page, vma, vmf->address, false);
+	mem_cgroup_commit_charge(page, memcg, false, false);
+	lru_cache_add_active_or_unevictable(page, vma);
+
+	unlock_page(page);
+	pte_unmap_unlock(vmf->pte, vmf->ptl);
+
+	/* Drop the lookup reference and the PTE reference on the token. */
+	memcomp_slot_put(slot);
+	memcomp_slot_put(slot);
+
+	atomic64_inc(&memcomp_stat.loaded);
+	ret |= VM_FAULT_MAJOR;
+	count_vm_event(PGMAJFAULT);
+	return ret;
+}
+
+static ssize_t memcomp_compressor_show(struct kobject *kobj,
+				       struct kobj_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%s\n", memcomp_comp_name ?: "none");
+}
+
+static ssize_t memcomp_stat_show(struct kobject *kobj,
+				 struct kobj_attribute *attr, char *buf)
+{
+	unsigned long pool_bytes = 0;
+	int len = 0;
+
+	if (memcomp_pool)
+		pool_bytes = zs_get_total_pages(memcomp_pool) * PAGE_SIZE;
+
+	len += scnprintf(buf + len, PAGE_SIZE - len,
+			 "stored %llu\n",
+			 (unsigned long long)atomic64_read(&memcomp_stat.stored));
+	len += scnprintf(buf + len, PAGE_SIZE - len,
+			 "loaded %llu\n",
+			 (unsigned long long)atomic64_read(&memcomp_stat.loaded));
+	len += scnprintf(buf + len, PAGE_SIZE - len,
+			 "aborted %llu\n",
+			 (unsigned long long)atomic64_read(&memcomp_stat.aborted));
+	len += scnprintf(buf + len, PAGE_SIZE - len,
+			 "failed %llu\n",
+			 (unsigned long long)atomic64_read(&memcomp_stat.failed));
+	len += scnprintf(buf + len, PAGE_SIZE - len,
+			 "logical_bytes %llu\n",
+			 (unsigned long long)atomic64_read(&memcomp_stat.logical_bytes));
+	len += scnprintf(buf + len, PAGE_SIZE - len,
+			 "compressed_bytes %llu\n",
+			 (unsigned long long)atomic64_read(&memcomp_stat.compressed_bytes));
+	len += scnprintf(buf + len, PAGE_SIZE - len,
+			 "pool_bytes %lu\n", pool_bytes);
+	return len;
+}
+
+static struct kobj_attribute memcomp_compressor_attr =
+	__ATTR(compressor, 0444, memcomp_compressor_show, NULL);
+static struct kobj_attribute memcomp_stat_attr =
+	__ATTR(stat, 0444, memcomp_stat_show, NULL);
+
+static struct attribute *memcomp_attrs[] = {
+	&memcomp_compressor_attr.attr,
+	&memcomp_stat_attr.attr,
+	NULL,
+};
+
+static struct attribute_group memcomp_attr_group = {
+	.attrs = memcomp_attrs,
+};
+
+static int __init memcomp_compressor_setup(char *str)
+{
+	if (str && *str)
+		strscpy(memcomp_boot_compressor, str,
+			sizeof(memcomp_boot_compressor));
+	return 1;
+}
+__setup("memcomp.compressor=", memcomp_compressor_setup);
+
+static int __init memcomp_init(void)
+{
+	const char *wanted;
+	const char *fallbacks[] = { "lz4", "lzo", "lz4hc" };
+	int i;
+
+	wanted = memcomp_boot_compressor[0] ?
+		 memcomp_boot_compressor : CONFIG_MEMCOMP_DEFAULT_COMPRESSOR;
+
+	if (!crypto_has_comp(wanted, 0, 0))
+		goto try_fallback;
+
+	memcomp_tfm = crypto_alloc_comp(wanted, 0, 0);
+	if (!IS_ERR_OR_NULL(memcomp_tfm)) {
+		strscpy(memcomp_active_compressor, wanted,
+			sizeof(memcomp_active_compressor));
+		goto got_comp;
+	}
+
+try_fallback:
+	for (i = 0; i < ARRAY_SIZE(fallbacks); i++) {
+		if (!crypto_has_comp(fallbacks[i], 0, 0))
+			continue;
+		memcomp_tfm = crypto_alloc_comp(fallbacks[i], 0, 0);
+		if (!IS_ERR_OR_NULL(memcomp_tfm)) {
+			strscpy(memcomp_active_compressor, fallbacks[i],
+				sizeof(memcomp_active_compressor));
+			pr_warn("compressor '%s' unavailable, using '%s'\n",
+				wanted, fallbacks[i]);
+			goto got_comp;
+		}
+	}
+
+	pr_err("no usable compression algorithm (wanted '%s')\n", wanted);
+	return -ENODEV;
+
+got_comp:
+	memcomp_pool = zs_create_pool("memcomp");
+	if (!memcomp_pool) {
+		pr_err("failed to create zsmalloc pool\n");
+		crypto_free_comp(memcomp_tfm);
+		memcomp_tfm = NULL;
+		return -ENOMEM;
+	}
+
+	memcomp_slot_cache = kmem_cache_create("memcomp_slot",
+					       sizeof(struct memcomp_slot), 0,
+					       0, NULL);
+	if (!memcomp_slot_cache) {
+		pr_err("failed to create slot cache\n");
+		zs_destroy_pool(memcomp_pool);
+		memcomp_pool = NULL;
+		crypto_free_comp(memcomp_tfm);
+		memcomp_tfm = NULL;
+		return -ENOMEM;
+	}
+
+	memcomp_comp_name = memcomp_active_compressor;
+
+	if (!sysfs_create_group(mm_kobj, &memcomp_attr_group))
+		pr_info("initialized with compressor %s\n",
+			memcomp_active_compressor);
+	else
+		pr_warn("initialized with compressor %s, sysfs group failed\n",
+			memcomp_active_compressor);
+
+	WRITE_ONCE(memcomp_ready, true);
+	return 0;
+}
+late_initcall(memcomp_init);

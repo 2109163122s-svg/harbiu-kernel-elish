@@ -102,6 +102,7 @@ enum pageflags {
 	PG_young,
 	PG_idle,
 #endif
+	PG_memcomp,		/* page_private holds a memcomp token */
 	__NR_PAGEFLAGS,
 
 	/* Filesystems */
@@ -388,6 +389,8 @@ SETPAGEFLAG(Young, young, PF_ANY)
 TESTCLEARFLAG(Young, young, PF_ANY)
 PAGEFLAG(Idle, idle, PF_ANY)
 #endif
+
+PAGEFLAG(Memcomp, memcomp, PF_NO_TAIL)
 
 /*
  * On an anonymous page mapped into a user virtual memory area,

@@ -923,3 +923,28 @@ config LUNAR_ZSMALLOC_OPT
 config LUNAR_ZSMALLOC_OPT_X2
 	bool "Skip unused zram copy-back work for read mappings"
 	depends on LUNAR_ZSMALLOC_OPT && !PGTABLE_MAPPING
+
+config MEMCOMP
+	bool "Compress reclaimed anonymous pages in memory (memcomp, 4.19 backport)"
+	depends on MMU && 64BIT && CRYPTO && SWAP && !ZRAM && !ZSWAP
+	select ZSMALLOC
+	default n
+	help
+	  Store reclaimed order-0 anonymous pages in compressed form in
+	  memory (zsmalloc pool) and replace their PTEs with a special
+	  non-swap token PTE.  Faulting decompresses the page back.
+
+	  This is a reduced backport of nakixii's memcomp RFC v1 to 4.19:
+	  anonymous pages only, synchronous compression, no real-swap
+	  writeback, no shmem, no large folios, no async batches.
+	  ZRAM and ZSWAP must be disabled.
+
+	  If unsure, say N.
+
+config MEMCOMP_DEFAULT_COMPRESSOR
+	string "Default memcomp compressor"
+	depends on MEMCOMP
+	default "lz4"
+	help
+	  Crypto compression algorithm used by memcomp.  Can be overridden
+	  with the memcomp.compressor= kernel command line option.

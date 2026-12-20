@@ -14,6 +14,7 @@
 #include <linux/slab.h>
 #include <linux/kernel_stat.h>
 #include <linux/swap.h>
+#include <linux/memcomp.h>
 #include <linux/vmalloc.h>
 #include <linux/pagemap.h>
 #include <linux/namei.h>
@@ -1653,6 +1654,10 @@ int free_swap_and_cache(swp_entry_t entry)
 	struct page *page = NULL;
 	unsigned char count;
 
+	if (is_memcomp_entry(entry)) {
+		memcomp_token_put(swp_offset(entry));
+		return 1;
+	}
 	if (non_swap_entry(entry))
 		return 1;
 

@@ -51,6 +51,7 @@
 #include <linux/sched/task.h>
 #include <linux/pagemap.h>
 #include <linux/swap.h>
+#include <linux/memcomp.h>
 #include <linux/swapops.h>
 #include <linux/slab.h>
 #include <linux/init.h>
@@ -1586,6 +1587,37 @@ static bool try_to_unmap_one(struct page *page, struct vm_area_struct *vma,
 			 * No need to invalidate here it will synchronize on
 			 * against the special swap migration pte.
 			 */
+		} else if (PageAnon(page) && PageMemcomp(page)) {
+			swp_entry_t entry = make_memcomp_entry(page_private(page));
+			pte_t swp_pte;
+
+			/*
+			 * A memcomp token replaces the PTE.  Take the token
+			 * reference before modifying the PTE so failure leaves
+			 * the page present and mapped.
+			 */
+			if (!memcomp_token_get(swp_offset(entry))) {
+				set_pte_at(mm, address, pvmw.pte, pteval);
+				ret = false;
+				page_vma_mapped_walk_done(&pvmw);
+				break;
+			}
+			if (arch_unmap_one(mm, vma, address, pteval) < 0) {
+				memcomp_token_put(swp_offset(entry));
+				set_pte_at(mm, address, pvmw.pte, pteval);
+				ret = false;
+				page_vma_mapped_walk_done(&pvmw);
+				break;
+			}
+			dec_mm_counter(mm, MM_ANONPAGES);
+			inc_mm_counter(mm, MM_SWAPENTS);
+			swp_pte = swp_entry_to_pte(entry);
+			if (pte_soft_dirty(pteval))
+				swp_pte = pte_swp_mksoft_dirty(swp_pte);
+			set_pte_at(mm, address, pvmw.pte, swp_pte);
+			/* Invalidate as we cleared the pte */
+			mmu_notifier_invalidate_range(mm, address,
+						      address + PAGE_SIZE);
 		} else if (PageAnon(page)) {
 			swp_entry_t entry = { .val = page_private(subpage) };
 			pte_t swp_pte;
