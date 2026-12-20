@@ -53,6 +53,7 @@
 
 #define CREATE_TRACE_POINTS
 #include <trace/events/signal.h>
+#undef CREATE_TRACE_POINTS
 #include <trace/hooks/signal.h>
 
 #include <asm/param.h>
