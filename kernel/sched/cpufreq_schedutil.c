@@ -719,7 +719,11 @@ static unsigned long frame_floor(struct sugov_cpu *cpu, unsigned long scale)
 		cpu->frame_scale = scale;
 		cpu->frame_floor = scale * (tier == 2 ? 70 : 50) / 100;
 	}
-	return cpu->frame_floor;
+	/* Avoid driving the frame floor above the capacity the thermal
+	 * governor has left us. The scheduler already accounts for this
+	 * pressure in task placement, so never subtract it twice.
+	 */
+	return min(cpu->frame_floor, thermal_cap(cpu->cpu));
 }
 #endif
 

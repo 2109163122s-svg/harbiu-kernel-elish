@@ -3150,7 +3150,7 @@ static unsigned long thermal_cap_cpu[NR_CPUS];
 
 unsigned long thermal_cap(int cpu)
 {
-	return thermal_cap_cpu[cpu] ?: SCHED_CAPACITY_SCALE;
+	return READ_ONCE(thermal_cap_cpu[cpu]) ?: SCHED_CAPACITY_SCALE;
 }
 
 unsigned long do_thermal_cap(int cpu, unsigned long thermal_max_freq)
@@ -3199,7 +3199,7 @@ void sched_update_cpu_freq_min_max(const cpumask_t *cpus, u32 fmin, u32 fmax)
 	cpumask_copy(&cpumask, cpus);
 
 	for_each_cpu(i, &cpumask)
-		thermal_cap_cpu[i] = do_thermal_cap(i, fmax);
+		WRITE_ONCE(thermal_cap_cpu[i], do_thermal_cap(i, fmax));
 
 	for_each_cpu(i, &cpumask) {
 		cluster = cpu_rq(i)->cluster;

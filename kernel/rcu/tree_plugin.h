@@ -1782,6 +1782,10 @@ static int rcu_oom_notify(struct notifier_block *self,
 {
 	int cpu;
 
+	static DEFINE_MUTEX(flush_mutex);
+
+	if (!mutex_trylock(&flush_mutex))
+		return NOTIFY_OK;
 	/* Wait for callbacks from earlier instance to complete. */
 	wait_event(oom_callback_wq, atomic_read(&oom_callback_count) == 0);
 	smp_mb(); /* Ensure callback reuse happens after callback invocation. */
@@ -1799,6 +1803,7 @@ static int rcu_oom_notify(struct notifier_block *self,
 
 	/* Unconditionally decrement: no need to wake ourselves up. */
 	atomic_dec(&oom_callback_count);
+	mutex_unlock(&flush_mutex);
 
 	return NOTIFY_OK;
 }
@@ -1806,6 +1811,47 @@ static int rcu_oom_notify(struct notifier_block *self,
 static struct notifier_block rcu_oom_nb = {
 	.notifier_call = rcu_oom_notify
 };
+
+/* 4.19 counts kfree_rcu callbacks as lazy. Keep ordinary call_rcu()
+ * urgent and preserve its barrier and CPU hotplug ordering. */
+#ifdef CONFIG_RCU_LAZY
+static void rcu_lazy_flush_workfn(struct work_struct *work)
+{
+	rcu_oom_notify(NULL, 0, NULL);
+}
+
+static DECLARE_WORK(rcu_lazy_flush_work, rcu_lazy_flush_workfn);
+
+static unsigned long rcu_lazy_count(struct shrinker *s, struct shrink_control *sc)
+{
+	struct rcu_state *rsp;
+	unsigned long n = 0;
+	int cpu;
+
+	for_each_rcu_flavor(rsp)
+		for_each_online_cpu(cpu)
+			n += rcu_segcblist_n_lazy_cbs(&per_cpu_ptr(rsp->rda, cpu)->cblist);
+	return n;
+}
+
+static unsigned long rcu_lazy_scan(struct shrinker *s, struct shrink_control *sc)
+{
+	/* No synchronous IPIs or grace-period waits in direct reclaim. */
+	schedule_work(&rcu_lazy_flush_work);
+	return SHRINK_STOP;
+}
+
+static struct shrinker rcu_lazy_shrinker = {
+	.count_objects = rcu_lazy_count,
+	.scan_objects = rcu_lazy_scan,
+	.seeks = DEFAULT_SEEKS,
+};
+static int __init rcu_lazy_register(void)
+{
+	return register_shrinker(&rcu_lazy_shrinker);
+}
+late_initcall(rcu_lazy_register);
+#endif
 
 static int __init rcu_register_oom_notifier(void)
 {

@@ -248,3 +248,7 @@ config RCU_NOCB_CPU
 	  Say N here if you are unsure.
 
 endmenu # "RCU Subsystem"
+
+config RCU_LAZY
+	bool "Pressure-aware lazy RCU frees"
+	depends on RCU_FAST_NO_HZ

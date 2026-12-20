@@ -205,7 +205,7 @@ scripts/config --file out/.config \
 if [ "$TARGET_DEVICE" = "elish" ]; then
 # Check the memory backports before scheduling unrelated driver builds.
 if [ "$KSU_ENABLE" -eq 0 ]; then
-    make $MAKE_ARGS -j$(nproc) -k block/adios.o block/bfq-iosched.o block/kyber-iosched.o fs/fuse/ mm/huge_memory.o mm/debug.o kernel/sched/cpufreq_schedutil.o drivers/gpu/msm/kgsl.o drivers/rekernel/ drivers/android/binder.o drivers/android/binder_alloc.o kernel/signal.o lib/lz4/lz4armv8/ fs/erofs/decompressor.o mm/memcomp.o mm/vmscan.o mm/pagewalk.o mm/memcontrol.o \
+    make $MAKE_ARGS -j$(nproc) -k kernel/rcu/tree.o block/adios.o block/bfq-iosched.o block/kyber-iosched.o fs/fuse/ mm/huge_memory.o mm/debug.o kernel/sched/cpufreq_schedutil.o drivers/gpu/msm/kgsl.o drivers/rekernel/ drivers/android/binder.o drivers/android/binder_alloc.o kernel/signal.o lib/lz4/lz4armv8/ fs/erofs/decompressor.o mm/memcomp.o mm/vmscan.o mm/pagewalk.o mm/memcontrol.o \
         mm/workingset.o mm/swap.o mm/memory.o mm/rmap.o mm/swapfile.o \
         kernel/fork.o kernel/exit.o kernel/cgroup/cgroup.o mm/damon/ || exit 1
     grep -x CONFIG_UCLAMP_BUCKETS_COUNT=20 out/.config || exit 1
