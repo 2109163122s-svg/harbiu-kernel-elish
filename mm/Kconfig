@@ -882,3 +882,10 @@ config EMERGENCY_MEMORY
 	 This enables the migration type MIGRATE_EMERGENCY which reserves
 	 a small amount of memory for non-costly non-NOWARN page allocation
 	 failure.
+config LUNAR_ZSMALLOC_OPT
+	bool "Reuse pinned zsmalloc mapping metadata"
+	depends on ZSMALLOC
+
+config LUNAR_ZSMALLOC_OPT_X2
+	bool "Skip unused zram copy-back work for read mappings"
+	depends on LUNAR_ZSMALLOC_OPT && !PGTABLE_MAPPING

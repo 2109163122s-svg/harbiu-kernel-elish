@@ -202,7 +202,12 @@ scripts/config --file out/.config \
     -e REKERNEL \
     -e REKERNEL_NETWORK
 
-make $MAKE_ARGS -j$(nproc) -k block/ssg-iosched.o block/ssg-cgroup.o net/ipv4/tcp_roccet.o drivers/cpufreq/cpu-boost.o kernel/sched/core.o kernel/sched/fair.o kernel/sched/pelt.o kernel/sysctl.o || exit 1
+if [ "$TARGET_DEVICE" = "elish" ]; then
+make $MAKE_ARGS -j$(nproc) -k block/ssg-iosched.o block/ssg-cgroup.o net/ipv4/tcp_roccet.o drivers/cpufreq/cpu-boost.o kernel/sched/core.o kernel/sched/fair.o kernel/sched/pelt.o kernel/sysctl.o kernel/sched/walt.o kernel/sched/slim_walt.o drivers/base/power/wakeup.o mm/zsmalloc.o fs/f2fs/file.o fs/f2fs/super.o fs/f2fs/sysfs.o || exit 1
+for feature in BOEFFLA_WL_BLOCKER MI_LAUNCH_BOOST FSCK_BOOST TCP_CONG_ROCCET MQ_IOSCHED_SSG MQ_IOSCHED_SSG_CGROUP SLIM_WALT CFS_BANDWIDTH F2FS_APPBOOST CFI_PERMISSIVE LUNAR_ZSMALLOC_OPT LUNAR_ZSMALLOC_OPT_X2; do
+    grep -x "CONFIG_${feature}=y" out/.config || { echo "Missing $feature"; exit 1; }
+done
+fi
 make $MAKE_ARGS -j$(nproc)
 
 

@@ -293,6 +293,11 @@ struct zspage {
 };
 
 struct mapping_area {
+#ifdef CONFIG_LUNAR_ZSMALLOC_OPT
+	struct zspage *pinned;
+	struct page *first;
+	unsigned int offset, length;
+#endif
 #ifdef CONFIG_PGTABLE_MAPPING
 	struct vm_struct *vm; /* vm area for mapping object that span pages */
 #else
@@ -1347,6 +1352,13 @@ void *zs_map_object(struct zs_pool *pool, unsigned long handle,
 
 	area = &get_cpu_var(zs_map_area);
 	area->vm_mm = mm;
+#ifdef CONFIG_LUNAR_ZSMALLOC_OPT
+	/* pin_tag and migrate_read_lock protect these until unmap. */
+	area->pinned = zspage;
+	area->first = page;
+	area->offset = off;
+	area->length = class->size;
+#endif
 	if (off + class->size <= PAGE_SIZE) {
 		/* this object is contained entirely within a page */
 		area->vm_addr = kmap_atomic(page);
@@ -1370,6 +1382,23 @@ EXPORT_SYMBOL_GPL(zs_map_object);
 
 void zs_unmap_object(struct zs_pool *pool, unsigned long handle)
 {
+#ifdef CONFIG_LUNAR_ZSMALLOC_OPT
+	struct mapping_area *area = this_cpu_ptr(&zs_map_area);
+	struct zspage *zspage = area->pinned;
+
+	if (likely(area->offset + area->length <= PAGE_SIZE)) {
+		kunmap_atomic(area->vm_addr);
+#ifdef CONFIG_LUNAR_ZSMALLOC_OPT_X2
+	} else if (area->vm_mm == ZS_MM_RO) {
+		/* Match pagefault_disable in the copy-based map path. */
+		pagefault_enable();
+#endif
+	} else {
+		struct page *pages[] = { area->first, get_next_page(area->first) };
+
+		__zs_unmap_object(area, pages, area->offset, area->length);
+	}
+#else
 	struct zspage *zspage;
 	struct page *page;
 	unsigned long obj, off;
@@ -1399,6 +1428,7 @@ void zs_unmap_object(struct zs_pool *pool, unsigned long handle)
 
 		__zs_unmap_object(area, pages, off, class->size);
 	}
+#endif
 	put_cpu_var(zs_map_area);
 
 	migrate_read_unlock(zspage);

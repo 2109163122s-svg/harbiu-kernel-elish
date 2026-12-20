@@ -369,3 +369,6 @@ config MI_LAUNCH_BOOST
 config FSCK_BOOST
 	bool "Bounded fsck frequency floor"
 	depends on CPU_BOOST=y && TRACEPOINTS
+config SLIM_WALT
+	bool "Optional windowed CPU busy signal for schedutil"
+	depends on SCHED_WALT && CPU_FREQ_GOV_SCHEDUTIL

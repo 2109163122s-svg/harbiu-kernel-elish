@@ -15,6 +15,7 @@
 #include <linux/time.h>
 #include <linux/sysfs.h>
 #include <linux/binfmts.h>
+#include <linux/cred.h>
 #include <linux/moduleparam.h>
 #include <trace/events/sched.h>
 

@@ -2117,6 +2117,11 @@ static inline int hrtick_enabled(struct rq *rq)
 
 #ifdef CONFIG_SCHED_WALT
 u64 sched_ktime_clock(void);
+#ifdef CONFIG_SLIM_WALT
+extern bool use_slim_walt;
+void slim_walt_account(struct rq *rq, u64 now);
+bool slim_walt_util(int cpu, unsigned long *util);
+#endif
 unsigned long
 cpu_util_freq_walt(int cpu, struct sched_walt_cpu_load *walt_load);
 #else

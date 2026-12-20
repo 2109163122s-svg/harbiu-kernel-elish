@@ -157,3 +157,6 @@ config F2FS_UNFAIR_RWSEM
 	help
 	  Use unfair rw_semaphore, if system configured IO priority by block
 	  cgroup.
+config F2FS_APPBOOST
+	bool "Bounded F2FS application startup read-ahead"
+	depends on F2FS_FS=y

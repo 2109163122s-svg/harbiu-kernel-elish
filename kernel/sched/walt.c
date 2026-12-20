@@ -569,6 +569,20 @@ __cpu_util_freq_walt(int cpu, struct sched_walt_cpu_load *walt_load)
 	int boost;
 
 	boost = per_cpu(sched_load_boost, cpu);
+#ifdef CONFIG_SLIM_WALT
+	if (unlikely(READ_ONCE(use_slim_walt)) && walt_load) {
+		unsigned long busy;
+
+		if (slim_walt_util(cpu, &busy)) {
+			walt_load->nl = 0;
+			walt_load->pl = rq->walt_stats.pred_demands_sum_scaled;
+			walt_load->ws = walt_load_reported_window;
+			walt_load->rtgb_active = rtgb_active;
+			return min_t(unsigned long, capacity,
+				     busy * max(0, 100 + boost) / 100);
+		}
+	}
+#endif
 	util_unboosted = util = freq_policy_load(rq);
 	util = div64_u64(util * (100 + boost),
 			walt_cpu_util_freq_divisor);

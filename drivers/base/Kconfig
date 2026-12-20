@@ -302,3 +302,6 @@ config GENERIC_ARCH_TOPOLOGY
 	  runtime.
 
 endmenu
+config BOEFFLA_WL_BLOCKER
+	bool "Exact-name soft wakelock blocker"
+	depends on PM_SLEEP

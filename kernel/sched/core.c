@@ -3483,6 +3483,10 @@ static inline void
 prepare_task_switch(struct rq *rq, struct task_struct *prev,
 		    struct task_struct *next)
 {
+#ifdef CONFIG_SLIM_WALT
+	if (unlikely(READ_ONCE(use_slim_walt)))
+		slim_walt_account(rq, sched_ktime_clock());
+#endif
 	kcov_prepare_switch(prev);
 	sched_info_switch(rq, prev, next);
 	perf_event_task_sched_out(prev, next);
@@ -3935,6 +3939,10 @@ void scheduler_tick(void)
 	old_load = task_load(curr);
 	set_window_start(rq);
 	wallclock = sched_ktime_clock();
+#ifdef CONFIG_SLIM_WALT
+	if (unlikely(READ_ONCE(use_slim_walt)))
+		slim_walt_account(rq, wallclock);
+#endif
 	update_task_ravg(rq->curr, rq, TASK_UPDATE, wallclock, 0);
 	update_rq_clock(rq);
 	curr->sched_class->task_tick(rq, curr, 0);

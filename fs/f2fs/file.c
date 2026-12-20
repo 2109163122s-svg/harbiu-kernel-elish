@@ -4417,6 +4417,34 @@ long f2fs_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	return __f2fs_ioctl(filp, cmd, arg);
 }
 
+#ifdef CONFIG_F2FS_APPBOOST
+/* Use the page cache directly. No changes to the on-disk F2FS format. */
+static void f2fs_appboost_read(struct file *file, struct inode *inode)
+{
+	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
+	struct dentry *dentry = file->f_path.dentry;
+	const char *ext;
+	bool app;
+	unsigned int pages;
+
+	if (!READ_ONCE(sbi->appboost) || !S_ISREG(inode->i_mode) ||
+	    (file->f_mode & FMODE_RANDOM) || !file->f_ra.ra_pages ||
+	    mapping_tagged(file->f_mapping, PAGECACHE_TAG_DIRTY) ||
+	    i_size_read(inode) <= PAGE_SIZE || file->f_mapping->nrpages)
+		return;
+	spin_lock(&dentry->d_lock);
+	ext = strrchr(dentry->d_name.name, '.');
+	app = ext && (!strcmp(ext, ".apk") || !strcmp(ext, ".dex") ||
+		      !strcmp(ext, ".odex") || !strcmp(ext, ".vdex"));
+	spin_unlock(&dentry->d_lock);
+	if (!app)
+		return;
+	pages = min(READ_ONCE(sbi->appboost_max_blocks), file->f_ra.ra_pages);
+	if (pages)
+		force_page_cache_readahead(file->f_mapping, file, 0, pages);
+}
+#endif
+
 static ssize_t f2fs_file_read_iter(struct kiocb *iocb, struct iov_iter *iter)
 {
 	struct file *file = iocb->ki_filp;
@@ -4445,6 +4473,11 @@ static ssize_t f2fs_file_read_iter(struct kiocb *iocb, struct iov_iter *iter)
 		kfree(p);
 	}
 skip_read_trace:
+#ifdef CONFIG_F2FS_APPBOOST
+	if (!iocb->ki_pos && iov_iter_count(iter) &&
+	    !(iocb->ki_flags & (IOCB_DIRECT | IOCB_NOWAIT)))
+		f2fs_appboost_read(file, inode);
+#endif
 	ret = generic_file_read_iter(iocb, iter);
 
 	if (ret > 0)

@@ -24,6 +24,93 @@
 #include <linux/irqdesc.h>
 
 #include "power.h"
+#include <linux/moduleparam.h>
+#include <linux/rcupdate.h>
+
+#ifdef CONFIG_BOEFFLA_WL_BLOCKER
+/* Exact names, separated by semicolons. Never filter a hard wakeup. */
+struct wake_filter {
+	struct rcu_head rcu;
+	char names[1024];
+};
+static struct wake_filter __rcu *wake_list;
+
+static bool wake_blocked(struct wakeup_source *ws)
+{
+	struct wake_filter *list;
+	const char *name;
+	bool found = false;
+
+	if (likely(!rcu_access_pointer(wake_list)) || !ws->name)
+		return false;
+	rcu_read_lock();
+	list = rcu_dereference(wake_list);
+	if (list) {
+		for (name = list->names; *name; name += strlen(name) + 1) {
+			if (!strcmp(name, ws->name)) {
+				found = true;
+				break;
+			}
+		}
+	}
+	rcu_read_unlock();
+	return found;
+}
+
+static int set_wake_list(const char *s, const struct kernel_param *kp)
+{
+	struct wake_filter *next = NULL, *old;
+	size_t len = strcspn(s, "\n");
+	char *p;
+
+	if (len >= sizeof(next->names) - 1)
+		return -E2BIG;
+	if (len) {
+		next = kzalloc(sizeof(*next), GFP_KERNEL);
+		if (!next)
+			return -ENOMEM;
+		memcpy(next->names, s, len);
+		for (p = next->names; p < next->names + len; p++) {
+			if (*p == ';') {
+				if (p == next->names || !p[-1] || !p[1]) {
+					kfree(next);
+					return -EINVAL;
+				}
+				*p = 0;
+			}
+		}
+	}
+	/* Kernel parameter setters are serialized by the module parameter lock. */
+	old = rcu_dereference_protected(wake_list, 1);
+	rcu_assign_pointer(wake_list, next);
+	if (old)
+		kfree_rcu(old, rcu);
+	return 0;
+}
+
+static int get_wake_list(char *buf, const struct kernel_param *kp)
+{
+	struct wake_filter *list;
+	const char *p;
+	int n = 0;
+
+	rcu_read_lock();
+	list = rcu_dereference(wake_list);
+	if (list)
+		for (p = list->names; *p; p += strlen(p) + 1)
+			n += scnprintf(buf + n, PAGE_SIZE - n, "%s%s", n ? ";" : "", p);
+	rcu_read_unlock();
+	return n + scnprintf(buf + n, PAGE_SIZE - n, "\n");
+}
+
+static const struct kernel_param_ops wake_list_ops = {
+	.set = set_wake_list,
+	.get = get_wake_list,
+};
+module_param_cb(wakelock_blocker, &wake_list_ops, NULL, 0600);
+#else
+static inline bool wake_blocked(struct wakeup_source *ws) { return false; }
+#endif
 
 #ifndef CONFIG_SUSPEND
 suspend_state_t pm_suspend_target_state;
@@ -586,7 +673,7 @@ void __pm_stay_awake(struct wakeup_source *ws)
 {
 	unsigned long flags;
 
-	if (!ws)
+	if (!ws || wake_blocked(ws))
 		return;
 
 	spin_lock_irqsave(&ws->lock, flags);
@@ -774,7 +861,7 @@ void pm_wakeup_ws_event(struct wakeup_source *ws, unsigned int msec, bool hard)
 	unsigned long flags;
 	unsigned long expires;
 
-	if (!ws)
+	if (!ws || (!hard && wake_blocked(ws)))
 		return;
 
 	spin_lock_irqsave(&ws->lock, flags);
