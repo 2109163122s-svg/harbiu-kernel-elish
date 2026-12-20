@@ -363,8 +363,8 @@ config QORIQ_CPUFREQ
 endif
 endmenu
 config MI_LAUNCH_BOOST
-	bool "Android zygote launch frequency floor"
-	depends on CPU_BOOST=y && TRACEPOINTS
+	bool "Android top-app launch frequency floor"
+	depends on CPU_BOOST=y && TRACEPOINTS && CGROUPS
 
 config FSCK_BOOST
 	bool "Bounded fsck frequency floor"

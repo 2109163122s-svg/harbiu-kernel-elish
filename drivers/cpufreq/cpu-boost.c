@@ -18,6 +18,7 @@
 #include <linux/cred.h>
 #include <linux/moduleparam.h>
 #include <trace/events/sched.h>
+#include <trace/events/cgroup.h>
 
 #define cpu_boost_attr_rw(_name)		\
 static struct kobj_attribute _name##_attr =	\
@@ -329,11 +330,14 @@ static void event_boost_start(bool fsck, unsigned int ms)
 module_param(launch_boost_ms, uint, 0644);
 module_param(launch_min_khz, uint, 0644);
 
-static void launch_fork(void *ignore, struct task_struct *parent,
-			struct task_struct *child)
+static void launch_attach(void *ignore, struct cgroup *group, const char *path,
+			  struct task_struct *task, bool threadgroup)
 {
-	if (child->pid == child->tgid && uid_eq(task_uid(parent), GLOBAL_ROOT_UID) &&
-	    (!strcmp(parent->comm, "zygote64") || !strcmp(parent->comm, "zygote")))
+	/* The same task may be moved into both cpuset and schedtune. A
+	 * second notification extends the same timer, not a second boost.
+	 */
+	if (task->pid == task->tgid && path && !strcmp(path, "/top-app") &&
+	    __kuid_val(task_uid(task)) % 100000 >= 10000)
 		event_boost_start(false, READ_ONCE(launch_boost_ms));
 }
 #endif
@@ -588,7 +592,7 @@ static int cpu_boost_init(void)
 	}
 	cpufreq_register_notifier(&boost_adjust_nb, CPUFREQ_POLICY_NOTIFIER);
 #ifdef CONFIG_MI_LAUNCH_BOOST
-	if (register_trace_sched_process_fork(launch_fork, NULL))
+	if (register_trace_cgroup_attach_task(launch_attach, NULL))
 		pr_warn("cannot register launch boost\n");
 #endif
 #ifdef CONFIG_FSCK_BOOST

@@ -473,7 +473,6 @@ static void ssg_depth_updated(struct blk_mq_hw_ctx *hctx)
 	sbitmap_queue_min_shallow_depth(&tags->bitmap_tags,
 			ssg->async_write_shallow_depth);
 
-	ssg_blkcg_depth_updated(hctx);
 }
 
 static inline bool ssg_op_is_async_write(unsigned int op)
@@ -565,6 +564,7 @@ static int ssg_init_queue(struct request_queue *q, struct elevator_type *e)
 {
 	struct ssg_data *ssg;
 	struct elevator_queue *eq;
+	int ret;
 
 	eq = elevator_alloc(q, e);
 	if (!eq)
@@ -601,7 +601,13 @@ static int ssg_init_queue(struct request_queue *q, struct elevator_type *e)
 	spin_lock_init(&ssg->zone_lock);
 	INIT_LIST_HEAD(&ssg->dispatch);
 
-	ssg_blkcg_activate(q);
+	ret = ssg_blkcg_activate(q);
+	if (ret) {
+		kfree(ssg->rq_info);
+		kfree(ssg);
+		kobject_put(&eq->kobj);
+		return ret;
+	}
 
 	q->elevator = eq;
 
@@ -1009,23 +1015,32 @@ static int __init ssg_iosched_init(void)
 {
 	int ret;
 
-	ret = elv_register(&ssg_iosched);
+	ret = ssg_blkcg_init();
 	if (ret)
 		return ret;
-
-	ret = ssg_blkcg_init();
+	ret = elv_register(&ssg_iosched);
+	if (ret)
+		goto err;
+#if defined(CONFIG_IOSCHED_DEADLINE) && defined(CONFIG_MQ_IOSCHED_SSG_CGROUP)
+	ret = ssg_sq_register();
 	if (ret) {
 		elv_unregister(&ssg_iosched);
-		return ret;
+		goto err;
 	}
-
+#endif
+	return 0;
+err:
+	ssg_blkcg_exit();
 	return ret;
 }
 
 static void __exit ssg_iosched_exit(void)
 {
-	ssg_blkcg_exit();
+#if defined(CONFIG_IOSCHED_DEADLINE) && defined(CONFIG_MQ_IOSCHED_SSG_CGROUP)
+	ssg_sq_unregister();
+#endif
 	elv_unregister(&ssg_iosched);
+	ssg_blkcg_exit();
 }
 
 module_init(ssg_iosched_init);

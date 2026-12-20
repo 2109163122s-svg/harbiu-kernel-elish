@@ -79,18 +79,6 @@ static void ssg_blkcg_cpd_free(struct blkcg_policy_data *cpd)
 	kfree(ssg_blkcg);
 }
 
-static void ssg_blkcg_set_shallow_depth(struct ssg_blkcg *ssg_blkcg,
-		struct ssg_blkg *ssg_blkg, struct blk_mq_tags *tags)
-{
-	unsigned int depth = tags->bitmap_tags.sb.depth;
-	unsigned int map_nr = tags->bitmap_tags.sb.map_nr;
-
-	ssg_blkg->max_available_rqs =
-		depth * ssg_blkcg->max_available_ratio / 100U;
-	ssg_blkg->shallow_depth =
-		max_t(unsigned int, 1, ssg_blkg->max_available_rqs / map_nr);
-}
-
 static struct blkg_policy_data *ssg_blkcg_pd_alloc(gfp_t gfp, int node)
 {
 	struct ssg_blkg *ssg_blkg;
@@ -104,20 +92,7 @@ static struct blkg_policy_data *ssg_blkcg_pd_alloc(gfp_t gfp, int node)
 
 static void ssg_blkcg_pd_init(struct blkg_policy_data *pd)
 {
-	struct ssg_blkg *ssg_blkg;
-	struct ssg_blkcg *ssg_blkcg;
-
-	ssg_blkg = PD_TO_SSG_BLKG(pd);
-	if (!ssg_blkg)
-		return;
-
-	ssg_blkcg = BLKCG_TO_SSG_BLKCG(pd->blkg->blkcg);
-	if (!ssg_blkcg)
-		return;
-
-	atomic_set(&ssg_blkg->current_rqs, 0);
-	ssg_blkcg_set_shallow_depth(ssg_blkcg, ssg_blkg,
-			pd->blkg->q->queue_hw_ctx[0]->sched_tags);
+	atomic_set(&PD_TO_SSG_BLKG(pd)->current_rqs, 0);
 }
 
 static void ssg_blkcg_pd_free(struct blkg_policy_data *pd)
@@ -130,45 +105,44 @@ static void ssg_blkcg_pd_free(struct blkg_policy_data *pd)
 	kfree(ssg_blkg);
 }
 
+/* Compute limits from the current depth. Policy writes never walk
+ * queue_hw_ctx: UFS on elish does not provide hardware queue tags.
+ */
+static unsigned int ssg_limit(struct blkcg_gq *blkg)
+{
+	struct ssg_blkcg *group;
+	struct ssg_blkg *stats = BLKG_TO_SSG_BLKG(blkg);
+	unsigned int limit;
+
+	if (!stats)
+		return 0;
+	group = BLKCG_TO_SSG_BLKCG(blkg->blkcg);
+	if (!group)
+		return 0;
+	limit = max_t(unsigned int, 1, READ_ONCE(blkg->q->nr_requests) *
+		      READ_ONCE(group->max_available_ratio) / 100);
+	return atomic_read(&stats->current_rqs) >= limit ? limit : 0;
+}
+
+bool ssg_group_busy(struct blkcg_gq *blkg)
+{
+	return blkg && ssg_limit(blkg);
+}
+
 unsigned int ssg_blkcg_shallow_depth(struct request_queue *q)
 {
 	struct blkcg_gq *blkg;
-	struct ssg_blkg *ssg_blkg;
+	unsigned int limit, maps;
+	struct blk_mq_tags *tags = q->queue_hw_ctx[0]->sched_tags;
 
-	unsigned int depth = 0;
-
+	if (!tags)
+		return 0;
 	rcu_read_lock();
 	blkg = blkg_lookup(bio_blkcg(NULL), q);
-	ssg_blkg = BLKG_TO_SSG_BLKG(blkg);
-	if (ssg_blkg && atomic_read(&ssg_blkg->current_rqs) >=
-	    READ_ONCE(ssg_blkg->max_available_rqs))
-		depth = READ_ONCE(ssg_blkg->shallow_depth);
+	limit = ssg_limit(blkg);
 	rcu_read_unlock();
-	return depth;
-}
-
-void ssg_blkcg_depth_updated(struct blk_mq_hw_ctx *hctx)
-{
-	struct request_queue *q = hctx->queue;
-	struct cgroup_subsys_state *pos_css;
-	struct blkcg_gq *blkg;
-	struct ssg_blkg *ssg_blkg;
-	struct ssg_blkcg *ssg_blkcg;
-
-	rcu_read_lock();
-	blkg_for_each_descendant_pre(blkg, pos_css, q->root_blkg) {
-		ssg_blkg = BLKG_TO_SSG_BLKG(blkg);
-		if (!ssg_blkg)
-			continue;
-
-		ssg_blkcg = BLKCG_TO_SSG_BLKCG(blkg->blkcg);
-		if (!ssg_blkcg)
-			continue;
-
-		atomic_set(&ssg_blkg->current_rqs, 0);
-		ssg_blkcg_set_shallow_depth(ssg_blkcg, ssg_blkg, hctx->sched_tags);
-	}
-	rcu_read_unlock();
+	maps = tags->bitmap_tags.sb.map_nr;
+	return limit && maps ? max(1U, limit / maps) : 0;
 }
 
 void ssg_blkcg_inc_rq(struct blkcg_gq *blkg)
@@ -198,7 +172,7 @@ static int ssg_blkcg_show_max_available_ratio(struct seq_file *sf, void *v)
 	if (!ssg_blkcg)
 		return -EINVAL;
 
-	seq_printf(sf, "%d\n", ssg_blkcg->max_available_ratio);
+	seq_printf(sf, "%d\n", READ_ONCE(ssg_blkcg->max_available_ratio));
 
 	return 0;
 }
@@ -206,28 +180,11 @@ static int ssg_blkcg_show_max_available_ratio(struct seq_file *sf, void *v)
 static int ssg_blkcg_set_max_available_ratio(struct cgroup_subsys_state *css,
 		struct cftype *cftype, u64 ratio)
 {
-	struct blkcg *blkcg = css_to_blkcg(css);
-	struct ssg_blkcg *ssg_blkcg = CSS_TO_SSG_BLKCG(css);
-	struct blkcg_gq *blkg;
-	struct ssg_blkg *ssg_blkg;
+	struct ssg_blkcg *group = CSS_TO_SSG_BLKCG(css);
 
-	if (!ssg_blkcg)
+	if (!group || ratio > 100)
 		return -EINVAL;
-
-	if (ratio > 100)
-		return -EINVAL;
-
-	spin_lock_irq(&blkcg->lock);
-	ssg_blkcg->max_available_ratio = ratio;
-	hlist_for_each_entry(blkg, &blkcg->blkg_list, blkcg_node) {
-		ssg_blkg = BLKG_TO_SSG_BLKG(blkg);
-		if (!ssg_blkg)
-			continue;
-
-		ssg_blkcg_set_shallow_depth(ssg_blkcg, ssg_blkg,
-				blkg->q->queue_hw_ctx[0]->sched_tags);
-	}
-	spin_unlock_irq(&blkcg->lock);
+	WRITE_ONCE(group->max_available_ratio, (int)ratio);
 
 	return 0;
 }

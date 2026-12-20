@@ -23,7 +23,15 @@ static const int writes_starved = 2;    /* max times reads can starve a write */
 static const int fifo_batch = 16;       /* # of sequential requests treated as one
 				     by the above parameters. For throughput. */
 
+#if defined(CONFIG_MQ_IOSCHED_SSG_CGROUP) && defined(CONFIG_IOSCHED_DEADLINE)
+#define ELISH_SSG_SQ
+#include "ssg-cgroup.h"
+#endif
+
 struct deadline_data {
+#ifdef ELISH_SSG_SQ
+	struct request_queue *ssg_queue;
+#endif
 	/*
 	 * run time data
 	 */
@@ -390,6 +398,28 @@ dispatch_find_request:
 	dd->batching = 0;
 
 dispatch_request:
+#ifdef ELISH_SSG_SQ
+	/* Never delay expired requests, zone writes, or a queue drain.
+	 * Bounded lookahead keeps the queue lock hold time predictable.
+	 */
+	if (dd->ssg_queue && !force && !blk_queue_is_zoned(q) &&
+	    !deadline_check_fifo(dd, rq_data_dir(rq)) &&
+	    (rq->rq_flags & RQF_ELVPRIV) && ssg_group_busy(rq->elv.priv[0])) {
+		struct request *other;
+		int left = 8;
+
+		list_for_each_entry(other, &dd->fifo_list[rq_data_dir(rq)], queuelist) {
+			if ((other->rq_flags & RQF_ELVPRIV) &&
+			    !ssg_group_busy(other->elv.priv[0])) {
+				rq = other;
+				dd->batching = 0;
+				break;
+			}
+			if (!--left)
+				break;
+		}
+	}
+#endif
 	/*
 	 * rq is the selected appropriate request.
 	 */
@@ -541,6 +571,88 @@ static struct elevator_type iosched_deadline = {
 	.elevator_name = "deadline",
 	.elevator_owner = THIS_MODULE,
 };
+
+#ifdef ELISH_SSG_SQ
+/* Use the legacy deadline tree, merge and zone rules. Registration is
+ * separate: no change to a queue that selects the original deadline.
+ */
+static struct elevator_type ssg_sq;
+
+static int ssg_sq_set(struct request_queue *q, struct request *rq,
+		      struct bio *bio, gfp_t mask)
+{
+	struct blkcg_gq *blkg;
+	unsigned long flags;
+
+	rq->elv.priv[0] = NULL;
+	rcu_read_lock();
+	spin_lock_irqsave(q->queue_lock, flags);
+	blkg = blkg_lookup_create(bio_blkcg(bio), q);
+	if (!IS_ERR_OR_NULL(blkg)) {
+		blkg_get(blkg);
+		ssg_blkcg_inc_rq(blkg);
+		rq->elv.priv[0] = blkg;
+	}
+	spin_unlock_irqrestore(q->queue_lock, flags);
+	rcu_read_unlock();
+	return 0;
+}
+
+static void ssg_sq_put(struct request *rq)
+{
+	struct blkcg_gq *blkg = rq->elv.priv[0];
+
+	if (blkg) {
+		ssg_blkcg_dec_rq(blkg);
+		blkg_put(blkg);
+		rq->elv.priv[0] = NULL;
+	}
+}
+
+static int ssg_sq_init(struct request_queue *q, struct elevator_type *e)
+{
+	struct deadline_data *dd;
+	int err = ssg_blkcg_activate(q);
+
+	if (err)
+		return err;
+	err = deadline_init_queue(q, e);
+	if (err) {
+		ssg_blkcg_deactivate(q);
+		return err;
+	}
+	dd = q->elevator->elevator_data;
+	dd->ssg_queue = q;
+	dd->fifo_batch = 8;
+	return 0;
+}
+
+static void ssg_sq_exit(struct elevator_queue *e)
+{
+	struct deadline_data *dd = e->elevator_data;
+
+	ssg_blkcg_deactivate(dd->ssg_queue);
+	deadline_exit_queue(e);
+}
+
+int ssg_sq_register(void)
+{
+	ssg_sq.ops.sq = iosched_deadline.ops.sq;
+	ssg_sq.ops.sq.elevator_init_fn = ssg_sq_init;
+	ssg_sq.ops.sq.elevator_exit_fn = ssg_sq_exit;
+	ssg_sq.ops.sq.elevator_set_req_fn = ssg_sq_set;
+	ssg_sq.ops.sq.elevator_put_req_fn = ssg_sq_put;
+	ssg_sq.elevator_attrs = deadline_attrs;
+	ssg_sq.elevator_owner = THIS_MODULE;
+	strlcpy(ssg_sq.elevator_name, "ssg", sizeof(ssg_sq.elevator_name));
+	return elv_register(&ssg_sq);
+}
+
+void ssg_sq_unregister(void)
+{
+	elv_unregister(&ssg_sq);
+}
+#endif
 
 static int __init deadline_init(void)
 {
