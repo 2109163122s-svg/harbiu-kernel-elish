@@ -17,7 +17,9 @@
 #define __ASM_PGTABLE_H
 
 #include <asm/bug.h>
+#ifndef __ASSEMBLY__
 #include <asm/cpufeature.h>
+#endif
 #include <asm/proc-fns.h>
 
 #include <asm/bug.h>
@@ -821,7 +823,9 @@ extern pgd_t tramp_pg_dir[PTRS_PER_PGD];
 
 extern int kern_addr_valid(unsigned long addr);
 
+#ifndef __ASSEMBLY__
 #define arch_has_hw_pte_young	cpu_has_hw_af
+#endif
 
 
 void pgd_cache_init(void);
