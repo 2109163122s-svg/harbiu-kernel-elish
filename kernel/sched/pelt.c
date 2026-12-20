@@ -28,6 +28,9 @@
 #include "sched.h"
 #include "pelt.h"
 
+/* Keep the task clock in real ns and accelerate only elapsed PELT units. */
+unsigned int sysctl_sched_pelt_multiplier = 1;
+
 #include <trace/events/sched.h>
 
 /*
@@ -217,6 +220,7 @@ ___update_load_sum(u64 now, struct sched_avg *sa,
 	 * Step 1: accumulate *_sum since last_update_time. If we haven't
 	 * crossed period boundaries, finish.
 	 */
+	delta *= READ_ONCE(sysctl_sched_pelt_multiplier);
 	if (!accumulate_sum(delta, sa, load, runnable, running))
 		return 0;
 

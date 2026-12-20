@@ -33,7 +33,7 @@ static inline struct ssg_blkg *pd_to_ssg_blkg(struct blkg_policy_data *pd)
 
 static inline struct ssg_blkg *blkg_to_ssg_blkg(struct blkcg_gq *blkg)
 {
-	return pd_to_ssg_blkg(blkg_to_pd(blkg, &ssg_blkcg_policy));
+	return blkg ? pd_to_ssg_blkg(blkg_to_pd(blkg, &ssg_blkcg_policy)) : NULL;
 }
 
 
@@ -135,18 +135,16 @@ unsigned int ssg_blkcg_shallow_depth(struct request_queue *q)
 	struct blkcg_gq *blkg;
 	struct ssg_blkg *ssg_blkg;
 
+	unsigned int depth = 0;
+
 	rcu_read_lock();
-	blkg = blkg_lookup(css_to_blkcg(blkcg_css()), q);
+	blkg = blkg_lookup(bio_blkcg(NULL), q);
 	ssg_blkg = BLKG_TO_SSG_BLKG(blkg);
+	if (ssg_blkg && atomic_read(&ssg_blkg->current_rqs) >=
+	    READ_ONCE(ssg_blkg->max_available_rqs))
+		depth = READ_ONCE(ssg_blkg->shallow_depth);
 	rcu_read_unlock();
-
-	if (!ssg_blkg)
-		return 0;
-
-	if (atomic_read(&ssg_blkg->current_rqs) < ssg_blkg->max_available_rqs)
-		return 0;
-
-	return ssg_blkg->shallow_depth;
+	return depth;
 }
 
 void ssg_blkcg_depth_updated(struct blk_mq_hw_ctx *hctx)

@@ -8258,6 +8258,11 @@ static int tg_set_cfs_bandwidth(struct task_group *tg, u64 period, u64 quota)
 	 */
 	get_online_cpus();
 	mutex_lock(&cfs_constraints_mutex);
+	if (quota != RUNTIME_INF &&
+	    (cfs_b->burst > quota || quota > U64_MAX - cfs_b->burst)) {
+		ret = -EINVAL;
+		goto out_unlock;
+	}
 	ret = __cfs_schedulable(tg, period, quota);
 	if (ret)
 		goto out_unlock;
@@ -8273,7 +8278,9 @@ static int tg_set_cfs_bandwidth(struct task_group *tg, u64 period, u64 quota)
 	raw_spin_lock_irq(&cfs_b->lock);
 	cfs_b->period = ns_to_ktime(period);
 	cfs_b->quota = quota;
-
+	cfs_b->runtime = 0;
+	if (!runtime_enabled)
+		cfs_b->burst = 0;
 	__refill_cfs_bandwidth_runtime(cfs_b);
 
 	/* Restart the period timer (if active) to handle new period expiry: */
@@ -8353,6 +8360,35 @@ long tg_get_cfs_period(struct task_group *tg)
 	do_div(cfs_period_us, NSEC_PER_USEC);
 
 	return cfs_period_us;
+}
+
+static u64 elish_burst_read(struct cgroup_subsys_state *css, struct cftype *cft)
+{
+	return div_u64(READ_ONCE(css_tg(css)->cfs_bandwidth.burst), NSEC_PER_USEC);
+}
+
+static int elish_burst_write(struct cgroup_subsys_state *css, struct cftype *cft,
+			    u64 usec)
+{
+	struct cfs_bandwidth *b = &css_tg(css)->cfs_bandwidth;
+	u64 burst;
+	int ret = 0;
+
+	if (usec > U64_MAX / NSEC_PER_USEC)
+		return -EINVAL;
+	burst = usec * NSEC_PER_USEC;
+	mutex_lock(&cfs_constraints_mutex);
+	raw_spin_lock_irq(&b->lock);
+	if (b->quota == RUNTIME_INF || burst > b->quota ||
+	    burst > U64_MAX - b->quota) {
+		ret = -EINVAL;
+	} else {
+		WRITE_ONCE(b->burst, burst);
+		b->runtime = min(b->runtime, b->quota + burst);
+	}
+	raw_spin_unlock_irq(&b->lock);
+	mutex_unlock(&cfs_constraints_mutex);
+	return ret;
 }
 
 static s64 cpu_cfs_quota_read_s64(struct cgroup_subsys_state *css,
@@ -8521,6 +8557,12 @@ static struct cftype cpu_legacy_files[] = {
 	},
 #endif
 #ifdef CONFIG_CFS_BANDWIDTH
+	{
+		.name = "cfs_burst_us",
+		.flags = CFTYPE_NOT_ON_ROOT,
+		.read_u64 = elish_burst_read,
+		.write_u64 = elish_burst_write,
+	},
 	{
 		.name = "cfs_quota_us",
 		.read_s64 = cpu_cfs_quota_read_s64,
@@ -8728,6 +8770,12 @@ static struct cftype cpu_files[] = {
 	},
 #endif
 #ifdef CONFIG_CFS_BANDWIDTH
+	{
+		.name = "max.burst",
+		.flags = CFTYPE_NOT_ON_ROOT,
+		.read_u64 = elish_burst_read,
+		.write_u64 = elish_burst_write,
+	},
 	{
 		.name = "max",
 		.flags = CFTYPE_NOT_ON_ROOT,

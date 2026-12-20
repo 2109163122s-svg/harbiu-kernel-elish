@@ -14,6 +14,9 @@
 #include <linux/input.h>
 #include <linux/time.h>
 #include <linux/sysfs.h>
+#include <linux/binfmts.h>
+#include <linux/moduleparam.h>
+#include <trace/events/sched.h>
 
 #define cpu_boost_attr_rw(_name)		\
 static struct kobj_attribute _name##_attr =	\
@@ -216,6 +219,14 @@ cpu_boost_attr_rw(powerkey_input_boost_freq);
  * make sure policy min >= boost_min. The cpufreq framework then does the job
  * of enforcing the new policy.
  */
+static unsigned int launch_boost_ms = 120;
+static unsigned int fsck_boost_ms = 1500;
+static unsigned int launch_min_khz = 1209600;
+static unsigned int fsck_min_khz = 1324800;
+static unsigned long launch_deadline, fsck_deadline;
+static bool launch_active, fsck_active;
+static DEFINE_SPINLOCK(event_boost_lock);
+
 static int boost_adjust_notify(struct notifier_block *nb, unsigned long val,
 				void *data)
 {
@@ -226,6 +237,11 @@ static int boost_adjust_notify(struct notifier_block *nb, unsigned long val,
 
 	switch (val) {
 	case CPUFREQ_ADJUST:
+		if (READ_ONCE(launch_active))
+			ib_min = max(ib_min, READ_ONCE(launch_min_khz));
+		if (READ_ONCE(fsck_active))
+			ib_min = max(ib_min, READ_ONCE(fsck_min_khz));
+		ib_min = min(ib_min, policy->max);
 		if (!ib_min)
 			break;
 
@@ -259,6 +275,82 @@ static void update_policy_online(void)
 	}
 	put_online_cpus();
 }
+
+/* Only trigger from tracepoints. Policy updates may sleep. */
+static void event_boost_update(struct work_struct *work);
+static DECLARE_DELAYED_WORK(event_boost_work, event_boost_update);
+static bool launch_pending, fsck_pending;
+
+static void event_boost_update(struct work_struct *work)
+{
+	unsigned long flags, now, delay = MAX_JIFFY_OFFSET;
+	bool was_launch, was_fsck;
+
+	spin_lock_irqsave(&event_boost_lock, flags);
+	now = jiffies;
+	was_launch = launch_active;
+	was_fsck = fsck_active;
+	launch_pending &= time_before(now, launch_deadline);
+	fsck_pending &= time_before(now, fsck_deadline);
+	WRITE_ONCE(launch_active, launch_pending);
+	WRITE_ONCE(fsck_active, fsck_pending);
+	if (launch_pending)
+		delay = launch_deadline - now;
+	if (fsck_pending)
+		delay = min(delay, fsck_deadline - now);
+	if (delay != MAX_JIFFY_OFFSET)
+		mod_delayed_work(cpu_boost_wq, &event_boost_work, delay);
+	spin_unlock_irqrestore(&event_boost_lock, flags);
+	if (was_launch != launch_active || was_fsck != fsck_active)
+		update_policy_online();
+}
+
+static void event_boost_start(bool fsck, unsigned int ms)
+{
+	unsigned long flags, expires;
+
+	if (!ms)
+		return;
+	expires = jiffies + msecs_to_jiffies(min(ms, fsck ? 5000U : 500U));
+	spin_lock_irqsave(&event_boost_lock, flags);
+	if (fsck) {
+		fsck_deadline = expires;
+		fsck_pending = true;
+	} else {
+		launch_deadline = expires;
+		launch_pending = true;
+	}
+	mod_delayed_work(cpu_boost_wq, &event_boost_work, 0);
+	spin_unlock_irqrestore(&event_boost_lock, flags);
+}
+
+#ifdef CONFIG_MI_LAUNCH_BOOST
+module_param(launch_boost_ms, uint, 0644);
+module_param(launch_min_khz, uint, 0644);
+
+static void launch_fork(void *ignore, struct task_struct *parent,
+			struct task_struct *child)
+{
+	if (child->pid == child->tgid && uid_eq(task_uid(parent), GLOBAL_ROOT_UID) &&
+	    (!strcmp(parent->comm, "zygote64") || !strcmp(parent->comm, "zygote")))
+		event_boost_start(false, READ_ONCE(launch_boost_ms));
+}
+#endif
+
+#ifdef CONFIG_FSCK_BOOST
+module_param(fsck_boost_ms, uint, 0644);
+module_param(fsck_min_khz, uint, 0644);
+
+static void fsck_exec(void *ignore, struct task_struct *p, pid_t old_pid,
+		      struct linux_binprm *bprm)
+{
+	if (!uid_eq(task_uid(p), GLOBAL_ROOT_UID))
+		return;
+	if (!strcmp(p->comm, "fsck.f2fs") || !strcmp(p->comm, "e2fsck") ||
+	    !strcmp(p->comm, "fsck.ext4"))
+		event_boost_start(true, READ_ONCE(fsck_boost_ms));
+}
+#endif
 
 static void do_input_boost_rem(struct work_struct *work)
 {
@@ -494,6 +586,14 @@ static int cpu_boost_init(void)
 		s->cpu = cpu;
 	}
 	cpufreq_register_notifier(&boost_adjust_nb, CPUFREQ_POLICY_NOTIFIER);
+#ifdef CONFIG_MI_LAUNCH_BOOST
+	if (register_trace_sched_process_fork(launch_fork, NULL))
+		pr_warn("cannot register launch boost\n");
+#endif
+#ifdef CONFIG_FSCK_BOOST
+	if (register_trace_sched_process_exec(fsck_exec, NULL))
+		pr_warn("cannot register fsck boost\n");
+#endif
 
 	cpu_boost_kobj = kobject_create_and_add("cpu_boost",
 						&cpu_subsys.dev_root->kobj);

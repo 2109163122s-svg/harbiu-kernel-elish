@@ -53,8 +53,6 @@ struct ssg_request_info {
 	char tg_name[TASK_COMM_LEN];
 	u64 tg_start_time;
 
-	struct blkcg_gq *blkg;
-
 	unsigned int data_size;
 };
 
@@ -95,6 +93,7 @@ struct ssg_data {
 	 * I/O context information for each request
 	 */
 	struct ssg_request_info *rq_info;
+	unsigned int info_depth;
 
 	spinlock_t lock;
 	spinlock_t zone_lock;
@@ -139,7 +138,7 @@ static inline void ssg_del_rq_rb(struct ssg_data *ssg, struct request *rq)
 static inline struct ssg_request_info *ssg_rq_info(struct ssg_data *ssg,
 		struct request *rq)
 {
-	if (unlikely(!ssg->rq_info))
+	if (unlikely(!ssg->rq_info || ssg->queue->nr_hw_queues != 1))
 		return NULL;
 
 	if (unlikely(!rq))
@@ -148,7 +147,7 @@ static inline struct ssg_request_info *ssg_rq_info(struct ssg_data *ssg,
 	if (unlikely(rq->internal_tag < 0))
 		return NULL;
 
-	if (unlikely(rq->internal_tag >= rq->q->nr_requests))
+	if (unlikely(rq->internal_tag >= ssg->info_depth))
 		return NULL;
 
 	return &ssg->rq_info[rq->internal_tag];
@@ -427,7 +426,7 @@ static struct request *ssg_dispatch_request(struct blk_mq_hw_ctx *hctx)
 	return rq;
 }
 
-static void ssg_completed_request(struct request *rq, u64 now)
+static void ssg_completed_request(struct request *rq)
 {
 	struct ssg_data *ssg = rq->q->elevator->elevator_data;
 	struct ssg_request_info *rqi;
@@ -464,6 +463,7 @@ static void ssg_depth_updated(struct blk_mq_hw_ctx *hctx)
 	ssg->congestion_threshold_rqs = depth * congestion_threshold / 100U;
 
 	kfree(ssg->rq_info);
+	ssg->info_depth = depth;
 	ssg->rq_info = kmalloc_array(depth, sizeof(struct ssg_request_info),
 				     GFP_KERNEL | __GFP_ZERO);
 	if (ZERO_OR_NULL_PTR(ssg->rq_info))
@@ -499,15 +499,15 @@ static unsigned int ssg_tgroup_shallow_depth(struct blk_mq_alloc_data *data)
 {
 	struct ssg_data *ssg = data->q->elevator->elevator_data;
 	pid_t tgid = task_tgid_nr(current->group_leader);
-	int nr_requests = data->q->nr_requests;
+	int nr_requests = ssg->info_depth;
 	int tgroup_rqs = 0;
 	int i;
 
-	if (unlikely(!ssg->rq_info))
+	if (unlikely(!ssg->rq_info || ssg->queue->nr_hw_queues != 1))
 		return 0;
 
 	for (i = 0; i < nr_requests; i++)
-		if (tgid == ssg->rq_info[i].tgid)
+		if (tgid == READ_ONCE(ssg->rq_info[i].tgid))
 			tgroup_rqs++;
 
 	if (tgroup_rqs < ssg->max_tgroup_rqs)
@@ -591,6 +591,7 @@ static int ssg_init_queue(struct request_queue *q, struct elevator_type *e)
 	atomic_set(&ssg->async_write_rqs, 0);
 	ssg->congestion_threshold_rqs =
 		q->nr_requests * congestion_threshold / 100U;
+	ssg->info_depth = q->nr_requests;
 	ssg->rq_info = kmalloc_array(q->nr_requests, sizeof(struct ssg_request_info),
 				     GFP_KERNEL | __GFP_ZERO);
 	if (ZERO_OR_NULL_PTR(ssg->rq_info))
@@ -625,8 +626,6 @@ static int ssg_request_merge(struct request_queue *q, struct request **rq,
 		if (elv_bio_merge_ok(__rq, bio)) {
 			*rq = __rq;
 
-			if (blk_discard_mergable(__rq))
-				return ELEVATOR_DISCARD_MERGE;
 			return ELEVATOR_FRONT_MERGE;
 		}
 	}
@@ -660,7 +659,6 @@ static void ssg_insert_request(struct blk_mq_hw_ctx *hctx, struct request *rq,
 	struct request_queue *q = hctx->queue;
 	struct ssg_data *ssg = q->elevator->elevator_data;
 	const int data_dir = rq_data_dir(rq);
-	LIST_HEAD(free);
 
 	/*
 	 * This may be a requeue of a write request that has locked its
@@ -668,10 +666,8 @@ static void ssg_insert_request(struct blk_mq_hw_ctx *hctx, struct request *rq,
 	 */
 	blk_req_zone_write_unlock(rq);
 
-	if (blk_mq_sched_try_insert_merge(q, rq, &free)) {
-		blk_mq_free_requests(&free);
+	if (blk_mq_sched_try_insert_merge(q, rq))
 		return;
-	}
 
 	blk_mq_sched_request_inserted(rq);
 
@@ -721,19 +717,20 @@ static void ssg_insert_requests(struct blk_mq_hw_ctx *hctx,
 static void ssg_prepare_request(struct request *rq, struct bio *bio)
 {
 	struct ssg_data *ssg = rq->q->elevator->elevator_data;
-	struct ssg_request_info *rqi;
+	struct ssg_request_info *rqi = ssg_rq_info(ssg, rq);
+	struct blkcg_gq *blkg;
 
 	atomic_inc(&ssg->allocated_rqs);
+	if (rqi)
+		WRITE_ONCE(rqi->tgid, task_tgid_nr(current));
 
-	rqi = ssg_rq_info(ssg, rq);
-	if (likely(rqi)) {
-		rqi->tgid = task_tgid_nr(current->group_leader);
-
-		rcu_read_lock();
-		rqi->blkg = blkg_lookup(css_to_blkcg(blkcg_css()), rq->q);
-		ssg_blkcg_inc_rq(rqi->blkg);
-		rcu_read_unlock();
-	}
+	/* internal_tag is per hardware queue. Keep ownership on the request. */
+	rcu_read_lock();
+	blkg = blkg_lookup(bio_blkcg(bio), rq->q);
+	rq->elv.priv[0] = blkg ? blkg_try_get(blkg) : NULL;
+	if (rq->elv.priv[0])
+		ssg_blkcg_inc_rq(rq->elv.priv[0]);
+	rcu_read_unlock();
 
 	if (ssg_op_is_async_write(rq->cmd_flags))
 		atomic_inc(&ssg->async_write_rqs);
@@ -765,7 +762,7 @@ static void ssg_finish_request(struct request *rq)
 		spin_lock_irqsave(&ssg->zone_lock, flags);
 		blk_req_zone_write_unlock(rq);
 		if (!list_empty(&ssg->fifo_list[WRITE]))
-			blk_mq_sched_mark_restart_hctx(rq->mq_hctx);
+			blk_mq_sched_mark_restart_hctx(blk_mq_map_queue(q, rq->mq_ctx->cpu));
 		spin_unlock_irqrestore(&ssg->zone_lock, flags);
 	}
 
@@ -775,11 +772,12 @@ static void ssg_finish_request(struct request *rq)
 	atomic_dec(&ssg->allocated_rqs);
 
 	rqi = ssg_rq_info(ssg, rq);
-	if (likely(rqi)) {
-		rqi->tgid = 0;
-
-		ssg_blkcg_dec_rq(rqi->blkg);
-		rqi->blkg = NULL;
+	if (rqi)
+		WRITE_ONCE(rqi->tgid, 0);
+	if (rq->elv.priv[0]) {
+		ssg_blkcg_dec_rq(rq->elv.priv[0]);
+		blkg_put(rq->elv.priv[0]);
+		rq->elv.priv[0] = NULL;
 	}
 
 	if (ssg_op_is_async_write(rq->cmd_flags))
@@ -976,7 +974,8 @@ static const struct blk_mq_debugfs_attr ssg_queue_debugfs_attrs[] = {
 #endif
 
 static struct elevator_type ssg_iosched = {
-	.ops = {
+	.uses_mq = true,
+	.ops.mq = {
 		.insert_requests = ssg_insert_requests,
 		.dispatch_request = ssg_dispatch_request,
 		.completed_request = ssg_completed_request,
