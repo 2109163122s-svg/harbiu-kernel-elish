@@ -12,6 +12,7 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include "sched.h"
+#include <linux/elish_frame.h>
 
 #include <linux/sched/cpufreq.h>
 #include <trace/events/power.h>
@@ -473,11 +474,19 @@ static unsigned long sugov_get_util(struct sugov_cpu *sg_cpu)
 {
 	struct rq *rq = cpu_rq(sg_cpu->cpu);
 	unsigned long max = arch_scale_cpu_capacity(NULL, sg_cpu->cpu);
+	unsigned long util;
 
 	sg_cpu->max = max;
 	sg_cpu->bw_dl = cpu_bw_dl(rq);
 
-	return stune_util(sg_cpu->cpu, 0, &sg_cpu->walt_load);
+#ifdef CONFIG_SCHED_TUNE
+	util = stune_util(sg_cpu->cpu, 0, &sg_cpu->walt_load);
+#else
+	/* stune_util() falls back to PELT when schedtune is disabled, which
+	 * WALT does not maintain; consume the WALT window load directly. */
+	util = cpu_util_freq_walt(sg_cpu->cpu, &sg_cpu->walt_load);
+#endif
+	return min(util, max);
 }
 #else
 static unsigned long sugov_get_util(struct sugov_cpu *sg_cpu)
@@ -649,6 +658,9 @@ static void sugov_walt_adjust(struct sugov_cpu *sg_cpu, unsigned long *util,
 	if (use_pelt())
 		return;
 
+#ifdef CONFIG_SCHED_WALT
+	*util = max(*util, elish_frame_floor(sg_cpu->cpu, *max));
+#endif
 	if (is_rtg_boost)
 		*util = max(*util, sg_policy->rtg_boost_util);
 
@@ -820,13 +832,14 @@ sugov_update_shared(struct update_util_data *hook, u64 time, unsigned int flags)
 	struct sugov_policy *sg_policy = sg_cpu->sg_policy;
 	unsigned long hs_util, boost_util;
 	unsigned int next_f;
+	unsigned long irqflags;
 
 	if (!sg_policy->tunables->pl && flags & SCHED_CPUFREQ_PL)
 		return;
 
 	sg_cpu->util = sugov_get_util(sg_cpu);
 	sg_cpu->flags = flags;
-	raw_spin_lock(&sg_policy->update_lock);
+	raw_spin_lock_irqsave(&sg_policy->update_lock, irqflags);
 
 	if (sg_policy->max != sg_cpu->max) {
 		sg_policy->max = sg_cpu->max;
@@ -861,7 +874,7 @@ sugov_update_shared(struct update_util_data *hook, u64 time, unsigned int flags)
 			sugov_deferred_update(sg_policy, time, next_f);
 	}
 
-	raw_spin_unlock(&sg_policy->update_lock);
+	raw_spin_unlock_irqrestore(&sg_policy->update_lock, irqflags);
 }
 
 static void sugov_work(struct kthread_work *work)

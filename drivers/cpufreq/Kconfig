@@ -223,11 +223,22 @@ config CPU_FREQ_GOV_SCHEDUTIL
 config CPU_FREQ_GOV_RTX_XZR
 	bool "'rtx_xzr' cpufreq policy governor"
 	depends on CPU_FREQ && SMP
+	depends on CPU_FREQ_GOV_SCHEDUTIL
 	default n
 	help
 	  A renamed clone of the schedutil governor, selectable as "rtx_xzr"
 	  via the scaling_governor sysfs file. It behaves like schedutil and
 	  exists for A/B comparison and tuning.
+
+config CPU_FREQ_GOV_WALT
+	bool "'walt' cpufreq policy governor"
+	depends on CPU_FREQ && SMP
+	select CPU_FREQ_GOV_ATTR_SET
+	select IRQ_WORK
+	help
+	  A schedutil-style cpufreq governor that consumes the WALT
+	  scheduler's windowed CPU utilization directly, selectable as
+	  "walt" via the scaling_governor sysfs file.
 
 comment "CPU frequency scaling drivers"
 

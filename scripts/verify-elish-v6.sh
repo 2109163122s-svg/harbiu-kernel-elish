@@ -44,6 +44,7 @@ require_enabled=(
     DAMON DAMON_VADDR DAMON_PADDR DAMON_SYSFS DAMON_RECLAIM DAMON_LRU_SORT
     REKERNEL REKERNEL_NETWORK IOSCHED_DEADLINE BOEFFLA_WL_BLOCKER MI_LAUNCH_BOOST FSCK_BOOST TCP_CONG_ROCCET
     MQ_IOSCHED_SSG MQ_IOSCHED_SSG_CGROUP SLIM_WALT CFS_BANDWIDTH F2FS_APPBOOST
+    CPU_FREQ_GOV_SCHEDUTIL CPU_FREQ_GOV_RTX_XZR CPU_FREQ_GOV_WALT
     LUNAR_ZSMALLOC_OPT LUNAR_ZSMALLOC_OPT_X2
 )
 for feature in "${require_enabled[@]}"; do
@@ -56,7 +57,8 @@ if grep -Eq '^CONFIG_(KSU|KPM|PAGE_REPORTING|CFI_PERMISSIVE)=[ym]$' out/.config;
 fi
 make "${args[@]}" -j"$(nproc)" -k fs/proc/task_mmu.o block/blk-iocost.o block/blk-cgroup.o block/blk-core.o \
     kernel/rcu/tree.o block/adios.o block/bfq-iosched.o block/kyber-iosched.o fs/fuse/ \
-    mm/huge_memory.o mm/khugepaged.o mm/memcomp.o mm/swapfile.o kernel/sched/cpufreq_schedutil.o kernel/sched/walt.o
+    mm/huge_memory.o mm/khugepaged.o mm/memcomp.o mm/swapfile.o kernel/sched/cpufreq_schedutil.o \
+    kernel/sched/cpufreq_rtx_xzr.o kernel/sched/cpufreq_walt.o kernel/sched/walt.o
 make "${args[@]}" -j"$(nproc)"
 test -s out/arch/arm64/boot/Image
 mkdir -p v6-validation

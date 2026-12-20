@@ -65,8 +65,6 @@ struct sugov_policy {
 
 struct sugov_cpu {
 	struct update_util_data	update_util;
-	unsigned int frame_scale, frame_tier;
-	unsigned long frame_floor;
 	struct sugov_policy	*sg_policy;
 	unsigned int		cpu;
 
@@ -477,11 +475,19 @@ static unsigned long sugov_get_util(struct sugov_cpu *sg_cpu)
 {
 	struct rq *rq = cpu_rq(sg_cpu->cpu);
 	unsigned long max = arch_scale_cpu_capacity(NULL, sg_cpu->cpu);
+	unsigned long util;
 
 	sg_cpu->max = max;
 	sg_cpu->bw_dl = cpu_bw_dl(rq);
 
-	return stune_util(sg_cpu->cpu, 0, &sg_cpu->walt_load);
+#ifdef CONFIG_SCHED_TUNE
+	util = stune_util(sg_cpu->cpu, 0, &sg_cpu->walt_load);
+#else
+	/* stune_util() falls back to PELT when schedtune is disabled, which
+	 * WALT does not maintain; consume the WALT window load directly. */
+	util = cpu_util_freq_walt(sg_cpu->cpu, &sg_cpu->walt_load);
+#endif
+	return min(util, max);
 }
 #else
 static unsigned long sugov_get_util(struct sugov_cpu *sg_cpu)
@@ -698,32 +704,29 @@ out:
 	raw_spin_unlock_irqrestore(&frame_lock, flags);
 }
 
-static unsigned long frame_floor(struct sugov_cpu *cpu, unsigned long scale)
+unsigned long elish_frame_floor(int cpu, unsigned long scale)
 {
 	unsigned int tier = READ_ONCE(frame_level);
 	struct task_struct *p;
+	unsigned long floor;
 
 	if (!tier || !READ_ONCE(frame_boost) ||
 	    time_after_eq(jiffies, READ_ONCE(frame_until)))
 		return 0;
 	rcu_read_lock();
-	p = READ_ONCE(cpu_rq(cpu->cpu)->curr);
+	p = READ_ONCE(cpu_rq(cpu)->curr);
 	if (!p || READ_ONCE(p->tgid) != READ_ONCE(frame_owner) ||
 	    !READ_ONCE(p->grp))
 		tier = 0;
 	rcu_read_unlock();
 	if (!tier)
 		return 0;
-	if (cpu->frame_tier != tier || cpu->frame_scale != scale) {
-		cpu->frame_tier = tier;
-		cpu->frame_scale = scale;
-		cpu->frame_floor = scale * (tier == 2 ? 70 : 50) / 100;
-	}
+	floor = scale * (tier == 2 ? 70 : 50) / 100;
 	/* Avoid driving the frame floor above the capacity the thermal
 	 * governor has left us. The scheduler already accounts for this
 	 * pressure in task placement, so never subtract it twice.
 	 */
-	return min(cpu->frame_floor, thermal_cap(cpu->cpu));
+	return min(floor, thermal_cap(cpu));
 }
 #endif
 
@@ -742,7 +745,7 @@ static void sugov_walt_adjust(struct sugov_cpu *sg_cpu, unsigned long *util,
 		return;
 
 #ifdef CONFIG_SCHED_WALT
-	*util = max(*util, frame_floor(sg_cpu, *max));
+	*util = max(*util, elish_frame_floor(sg_cpu->cpu, *max));
 #endif
 	if (is_rtg_boost)
 		*util = max(*util, sg_policy->rtg_boost_util);

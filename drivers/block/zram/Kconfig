@@ -2,7 +2,7 @@
 config ZRAM
 	tristate "Compressed RAM block device support"
 	depends on BLOCK && SYSFS && MMU
-	depends on CRYPTO_LZO || CRYPTO_LZ4 || CRYPTO_LZ4HC || CRYPTO_LZ4K || CRYPTO_LZ4K_OPLUS || CRYPTO_LZ4KD || CRYPTO_DEFLATE || CRYPTO_842 || CRYPTO_ZSTD || CRYPTO_ZSTDN
+	depends on CRYPTO_LZO || CRYPTO_LZ4 || CRYPTO_LZ4HC || CRYPTO_LZ4K || CRYPTO_LZ4K_OPLUS || CRYPTO_LZ4KD || CRYPTO_DEFLATE || CRYPTO_ZSTD || CRYPTO_ZSTDN
 	select ZSMALLOC
 	default n
 	help
@@ -53,10 +53,6 @@ config ZRAM_DEF_COMP_DEFLATE
 	bool "deflate"
 	depends on CRYPTO_DEFLATE
 
-config ZRAM_DEF_COMP_842
-	bool "842"
-	depends on CRYPTO_842
-
 config ZRAM_DEF_COMP_ZSTD
 	bool "zstd"
 	depends on CRYPTO_ZSTD
@@ -77,7 +73,6 @@ config ZRAM_DEF_COMP
 	default "lz4k_oplus" if ZRAM_DEF_COMP_LZ4K_OPLUS
 	default "lz4kd" if ZRAM_DEF_COMP_LZ4KD
     default "deflate" if ZRAM_DEF_COMP_DEFLATE
-	default "842" if ZRAM_DEF_COMP_842
 	default "zstd" if ZRAM_DEF_COMP_ZSTD
 	default "zstdn" if ZRAM_DEF_COMP_ZSTDN
 

@@ -189,13 +189,6 @@ static int zbufsize_lz4(size_t size)
 }
 #endif
 
-#if IS_ENABLED(CONFIG_PSTORE_842_COMPRESS)
-static int zbufsize_842(size_t size)
-{
-	return size;
-}
-#endif
-
 #if IS_ENABLED(CONFIG_PSTORE_ZSTD_COMPRESS)
 static int zbufsize_zstd(size_t size)
 {
@@ -228,12 +221,6 @@ static const struct pstore_zbackend zbackends[] = {
 	{
 		.zbufsize	= zbufsize_lz4,
 		.name		= "lz4hc",
-	},
-#endif
-#if IS_ENABLED(CONFIG_PSTORE_842_COMPRESS)
-	{
-		.zbufsize	= zbufsize_842,
-		.name		= "842",
 	},
 #endif
 #if IS_ENABLED(CONFIG_PSTORE_ZSTD_COMPRESS)

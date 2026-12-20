@@ -43,13 +43,6 @@ config PSTORE_LZ4HC_COMPRESS
 	help
 	  This option enables LZ4HC (high compression) mode algorithm.
 
-config PSTORE_842_COMPRESS
-	bool "842 compression"
-	depends on PSTORE
-	select CRYPTO_842
-	help
-	  This option enables 842 compression algorithm support.
-
 config PSTORE_ZSTD_COMPRESS
 	bool "zstd compression"
 	depends on PSTORE
@@ -62,7 +55,7 @@ config PSTORE_COMPRESS
 	depends on PSTORE
 	depends on PSTORE_DEFLATE_COMPRESS || PSTORE_LZO_COMPRESS ||	\
 		   PSTORE_LZ4_COMPRESS || PSTORE_LZ4HC_COMPRESS ||	\
-		   PSTORE_842_COMPRESS || PSTORE_ZSTD_COMPRESS
+		   PSTORE_ZSTD_COMPRESS
 
 choice
 	prompt "Default pstore compression algorithm"
@@ -72,8 +65,8 @@ choice
 	  This change be changed at boot with "pstore.compress=..." on
 	  the kernel command line.
 
-	  Currently, pstore has support for 6 compression algorithms:
-	  deflate, lzo, lz4, lz4hc, 842 and zstd.
+	  Currently, pstore has support for 5 compression algorithms:
+	  deflate, lzo, lz4, lz4hc and zstd.
 
 	  The default compression algorithm is deflate.
 
@@ -89,9 +82,6 @@ choice
 	config PSTORE_LZ4HC_COMPRESS_DEFAULT
 		bool "lz4hc" if PSTORE_LZ4HC_COMPRESS
 
-	config PSTORE_842_COMPRESS_DEFAULT
-		bool "842" if PSTORE_842_COMPRESS
-
 	config PSTORE_ZSTD_COMPRESS_DEFAULT
 		bool "zstd" if PSTORE_ZSTD_COMPRESS
 
@@ -104,7 +94,6 @@ config PSTORE_COMPRESS_DEFAULT
 	default "lzo" if PSTORE_LZO_COMPRESS_DEFAULT
 	default "lz4" if PSTORE_LZ4_COMPRESS_DEFAULT
 	default "lz4hc" if PSTORE_LZ4HC_COMPRESS_DEFAULT
-	default "842" if PSTORE_842_COMPRESS_DEFAULT
 	default "zstd" if PSTORE_ZSTD_COMPRESS_DEFAULT
 
 config PSTORE_CONSOLE

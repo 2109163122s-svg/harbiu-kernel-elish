@@ -41,9 +41,6 @@ static const char * const backends[] = {
 #if IS_ENABLED(CONFIG_CRYPTO_DEFLATE)
 	"deflate",
 #endif
-#if IS_ENABLED(CONFIG_CRYPTO_842)
-	"842",
-#endif
 #if IS_ENABLED(CONFIG_CRYPTO_ZSTD)
 	"zstd",
 #endif
@@ -147,17 +144,10 @@ int zcomp_compress(struct zcomp_strm *zstrm,
 {
 	/*
 	 * Our dst memory (zstrm->buffer) is always `2 * PAGE_SIZE' sized
-	 * because sometimes we can endup having a bigger compressed data
-	 * due to various reasons: for example compression algorithms tend
-	 * to add some padding to the compressed buffer. Speaking of padding,
-	 * comp algorithm `842' pads the compressed length to multiple of 8
-	 * and returns -ENOSP when the dst memory is not big enough, which
-	 * is not something that ZRAM wants to see. We can handle the
-	 * `compressed_size > PAGE_SIZE' case easily in ZRAM, but when we
-	 * receive -ERRNO from the compressing backend we can't help it
-	 * anymore. To make `842' happy we need to tell the exact size of
-	 * the dst buffer, zram_drv will take care of the fact that
-	 * compressed buffer is too big.
+	 * because sometimes compression backends can produce a slightly
+	 * larger compressed buffer (e.g. due to padding or incompressible
+	 * input). zram_drv handles the case where the compressed buffer
+	 * ends up being too big.
 	 */
 	*dst_len = PAGE_SIZE * 2;
 
