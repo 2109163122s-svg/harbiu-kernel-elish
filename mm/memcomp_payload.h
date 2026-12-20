@@ -185,7 +185,14 @@ static int mc_read_piece(struct memcomp_slot *slot, u8 *dst)
 	p = shmem_read_mapping_page_gfp(slot->backing->f_mapping, 0, GFP_KERNEL);
 	if (IS_ERR(p))
 		return PTR_ERR(p);
+	lock_page(p);
+	if (p->mapping != slot->backing->f_mapping || !PageUptodate(p)) {
+		unlock_page(p);
+		put_page(p);
+		return -EIO;
+	}
 	memcpy(dst, page_address(p) + slot->index, slot->bytes);
+	unlock_page(p);
 	put_page(p);
 	return 0;
 }
@@ -247,6 +254,12 @@ static void mc_write_batch(struct work_struct *work)
 		goto out;
 	}
 	lock_page(p);
+	if (p->mapping != file->f_mapping || !PageUptodate(p)) {
+		unlock_page(p);
+		put_page(p);
+		fput(file);
+		goto out;
+	}
 	used = 0;
 	for (i = 0; i < n; i++) {
 		unsigned long handle;
@@ -258,6 +271,7 @@ static void mc_write_batch(struct work_struct *work)
 		src = zs_map_object(memcomp_pool, handle, ZS_MM_RO);
 		memcpy(page_address(p) + used, src, slot->bytes);
 		zs_unmap_object(memcomp_pool, handle);
+		/* Hold off faults until the packed page is marked dirty. */
 		slot->index = used;
 		slot->backing = get_file(file);
 		slot->handle = 0;

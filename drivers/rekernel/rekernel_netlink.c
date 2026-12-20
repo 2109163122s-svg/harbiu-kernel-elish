@@ -25,6 +25,14 @@
 #endif
 #include "rekernel_internal.h"
 
+/* The Android system service and root daemon own the monitor list. */
+static bool rekernel_control_allowed(struct sk_buff *skb)
+{
+	uid_t uid = __kuid_val(NETLINK_CREDS(skb)->uid);
+
+	return uid == 0 || uid == SYSTEM_APP_UID;
+}
+
 extern struct net init_net;
 
 /* ---- Lock-safe async dispatch ring buffer ---- */
@@ -52,6 +60,9 @@ static int rekernel_genl_add_monitor_net(struct sk_buff *skb, struct genl_info *
 {
 	uid_t muid;
 
+	if (!rekernel_control_allowed(skb))
+		return -EPERM;
+
 	if (!info->attrs[REKERNEL_A_UID])
 		return -EINVAL;
 
@@ -66,6 +77,9 @@ static int rekernel_genl_add_monitor_net(struct sk_buff *skb, struct genl_info *
 static int rekernel_genl_del_monitor_net(struct sk_buff *skb, struct genl_info *info)
 {
 	uid_t muid;
+
+	if (!rekernel_control_allowed(skb))
+		return -EPERM;
 
 	if (!info->attrs[REKERNEL_A_UID])
 		return -EINVAL;
@@ -297,6 +311,9 @@ static void netlink_rcv_msg(struct sk_buff *socket_buffer)
 		return;
 
 	nlhdr = nlmsg_hdr(socket_buffer);
+	if (!nlmsg_ok(nlhdr, skb_headlen(socket_buffer)) ||
+	    !rekernel_control_allowed(socket_buffer))
+		return;
 	payload_len = nlmsg_len(nlhdr);
 	if (payload_len <= 0)
 		return;
