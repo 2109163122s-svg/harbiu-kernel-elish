@@ -48,6 +48,7 @@
 #include <linux/oom.h>
 #include <linux/prefetch.h>
 #include <linux/printk.h>
+#include <linux/nodemask.h>
 #include <linux/dax.h>
 #include <linux/psi.h>
 #include <linux/pagevec.h>
@@ -3642,13 +3643,13 @@ static void walk_mm(struct lruvec *lruvec, struct mm_struct *mm, struct lru_gen_
 			break;
 
 		/* the caller might be holding the lock for write */
-		if (down_read_trylock(&mm->mmap_sem)) {
+		if (mmap_read_trylock(mm)) {
 			unsigned long start = walk->next_addr;
 			unsigned long end = mm->highest_vm_end;
 
 			err = walk_page_range(start, end, &args);
 
-			up_read(&mm->mmap_sem);
+			mmap_read_unlock(mm);
 
 			if (walk->batched) {
 				spin_lock_irq(&pgdat->lru_lock);

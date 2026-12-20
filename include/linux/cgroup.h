@@ -26,6 +26,22 @@
 #include <linux/kernel_stat.h>
 
 #include <linux/cgroup-defs.h>
+#include <linux/mutex.h>
+
+#ifdef CONFIG_CGROUPS
+extern struct mutex cgroup_mutex;
+static inline void cgroup_lock(void)
+{
+	mutex_lock(&cgroup_mutex);
+}
+static inline void cgroup_unlock(void)
+{
+	mutex_unlock(&cgroup_mutex);
+}
+#else
+static inline void cgroup_lock(void) {}
+static inline void cgroup_unlock(void) {}
+#endif
 
 #ifdef CONFIG_CGROUPS
 

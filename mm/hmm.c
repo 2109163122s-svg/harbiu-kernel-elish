@@ -677,7 +677,7 @@ int hmm_vma_get_pfns(struct hmm_range *range)
 {
 	struct vm_area_struct *vma = range->vma;
 	struct hmm_vma_walk hmm_vma_walk;
-	struct mm_walk mm_walk;
+	struct mm_walk mm_walk = {};
 	struct hmm *hmm;
 
 	/* Sanity check, this really should not happen ! */
@@ -848,7 +848,7 @@ int hmm_vma_fault(struct hmm_range *range, bool block)
 	struct vm_area_struct *vma = range->vma;
 	unsigned long start = range->start;
 	struct hmm_vma_walk hmm_vma_walk;
-	struct mm_walk mm_walk;
+	struct mm_walk mm_walk = {};
 	struct hmm *hmm;
 	int ret;
 

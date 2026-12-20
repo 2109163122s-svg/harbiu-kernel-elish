@@ -65,7 +65,7 @@ config DAMON_VADDR
 
 config DAMON_PADDR
 	bool "Data access monitoring operations for the physical address space"
-	depends on DAMON && MMU
+	depends on DAMON && MMU && PROCESS_RECLAIM
 	select IDLE_PAGE_TRACKING
 	default DAMON
 	help

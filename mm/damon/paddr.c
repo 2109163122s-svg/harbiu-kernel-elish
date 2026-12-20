@@ -425,10 +425,14 @@ static unsigned long damon_pa_pageout(struct damon_region *r, struct damos *s,
 		test_and_clear_page_young(page);
 		if (isolate_lru_page(page))
 			goto put_page;
-		if (PageUnevictable(page))
+		if (PageUnevictable(page)) {
 			putback_lru_page(page);
-		else
+		} else {
+			/* reclaim_pages_from_list() uncharges freed and returned pages. */
+			inc_node_page_state(page, NR_ISOLATED_ANON +
+					    page_is_file_cache(page));
 			list_add(&page->lru, &page_list);
+		}
 put_page:
 		addr += PAGE_SIZE << compound_order(page);
 		put_page(page);

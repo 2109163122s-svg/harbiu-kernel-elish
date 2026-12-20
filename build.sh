@@ -203,6 +203,15 @@ scripts/config --file out/.config \
     -e REKERNEL_NETWORK
 
 if [ "$TARGET_DEVICE" = "elish" ]; then
+# Check the memory backports before scheduling unrelated driver builds.
+if [ "$KSU_ENABLE" -eq 0 ]; then
+    make $MAKE_ARGS -j$(nproc) -k mm/vmscan.o mm/pagewalk.o mm/memcontrol.o \
+        mm/workingset.o mm/swap.o mm/memory.o mm/rmap.o mm/swapfile.o \
+        kernel/fork.o kernel/exit.o kernel/cgroup/cgroup.o mm/damon/ || exit 1
+    for feature in LRU_GEN LRU_GEN_ENABLED DAMON DAMON_VADDR DAMON_PADDR DAMON_SYSFS DAMON_RECLAIM DAMON_LRU_SORT; do
+        grep -qx "CONFIG_${feature}=y" out/.config || { echo "Missing $feature"; exit 1; }
+    done
+fi
 make $MAKE_ARGS -j$(nproc) -k block/deadline-iosched.o block/ssg-iosched.o block/ssg-cgroup.o net/ipv4/tcp_roccet.o drivers/cpufreq/cpu-boost.o kernel/sched/core.o kernel/sched/fair.o kernel/sched/pelt.o kernel/sysctl.o kernel/sched/walt.o kernel/sched/slim_walt.o drivers/base/power/wakeup.o mm/zsmalloc.o fs/f2fs/file.o fs/f2fs/super.o fs/f2fs/sysfs.o || exit 1
 for feature in IOSCHED_DEADLINE BOEFFLA_WL_BLOCKER MI_LAUNCH_BOOST FSCK_BOOST TCP_CONG_ROCCET MQ_IOSCHED_SSG MQ_IOSCHED_SSG_CGROUP SLIM_WALT CFS_BANDWIDTH F2FS_APPBOOST CFI_PERMISSIVE LUNAR_ZSMALLOC_OPT LUNAR_ZSMALLOC_OPT_X2; do
     grep -x "CONFIG_${feature}=y" out/.config || { echo "Missing $feature"; exit 1; }
