@@ -5,11 +5,8 @@
 
 #if IS_ENABLED(CONFIG_IPV6) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 #include <net/transp_v6.h>
-#else
-#warning IPv6 support is disabled. Brutal will only work with IPv4. \
- Please ensure you have enabled CONFIG_IPV6 in your kernel config \
- and your kernel version is greater than 5.8.
 #endif
+/* IPv4-only on 4.19: IPv6 setsockopt override requires >= 5.8 */
 
 #define INIT_PACING_RATE 125000 // 1 Mbps
 #define INIT_CWND_GAIN 20
@@ -79,11 +76,7 @@ static struct proto tcp_prot_override __ro_after_init;
 static struct proto tcpv6_prot_override __ro_after_init;
 #endif // _TRANSP_V6_H
 
-#ifdef _LINUX_SOCKPTR_H
-static int brutal_set_params(struct sock *sk, sockptr_t optval, unsigned int optlen)
-#else
 static int brutal_set_params(struct sock *sk, char __user *optval, unsigned int optlen)
-#endif
 {
     struct brutal *brutal = inet_csk_ca(sk);
     struct brutal_params params;
@@ -91,13 +84,8 @@ static int brutal_set_params(struct sock *sk, char __user *optval, unsigned int 
     if (optlen < sizeof(params))
         return -EINVAL;
 
-#ifdef _LINUX_SOCKPTR_H
-    if (copy_from_sockptr(&params, optval, sizeof(params)))
-        return -EFAULT;
-#else
     if (copy_from_user(&params, optval, sizeof(params)))
         return -EFAULT;
-#endif
 
     // Sanity checks
     if (params.rate < MIN_PACING_RATE)
@@ -111,11 +99,7 @@ static int brutal_set_params(struct sock *sk, char __user *optval, unsigned int 
     return 0;
 }
 
-#ifdef _LINUX_SOCKPTR_H
-static int brutal_tcp_setsockopt(struct sock *sk, int level, int optname, sockptr_t optval, unsigned int optlen)
-#else
 static int brutal_tcp_setsockopt(struct sock *sk, int level, int optname, char __user *optval, unsigned int optlen)
-#endif
 {
     if (level == IPPROTO_TCP && optname == TCP_BRUTAL_PARAMS)
         return brutal_set_params(sk, optval, optlen);
@@ -124,11 +108,7 @@ static int brutal_tcp_setsockopt(struct sock *sk, int level, int optname, char _
 }
 
 #ifdef _TRANSP_V6_H
-#ifdef _LINUX_SOCKPTR_H
-static int brutal_tcpv6_setsockopt(struct sock *sk, int level, int optname, sockptr_t optval, unsigned int optlen)
-#else  // _LINUX_SOCKPTR_H
 static int brutal_tcpv6_setsockopt(struct sock *sk, int level, int optname, char __user *optval, unsigned int optlen)
-#endif // _LINUX_SOCKPTR_H
 {
     if (level == IPPROTO_TCP && optname == TCP_BRUTAL_PARAMS)
         return brutal_set_params(sk, optval, optlen);
@@ -197,7 +177,9 @@ static void brutal_update_rate(struct sock *sk)
     if (!rtt_ms)
         rtt_ms = 1;
 
-    for (int i = 0; i < PKT_INFO_SLOTS; i++)
+    int i;
+
+    for (i = 0; i < PKT_INFO_SLOTS; i++)
     {
         if (brutal->slots[i].sec >= min_sec)
         {
