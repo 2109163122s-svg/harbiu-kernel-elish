@@ -5,6 +5,15 @@
 # Ensure the script exits on error
 set -e
 
+# V6 on elish is a kernel-only verification build. No ramdisk or flash ZIP is produced.
+if [ "$1" = "elish" ]; then
+    if [ "$#" -ne 1 ]; then
+        echo "The elish V6 verification build accepts only the device name." >&2
+        exit 2
+    fi
+    exec bash scripts/verify-elish-v6.sh
+fi
+
 # Ensure toolchain runtime libraries are present (ZyC ld.lld needs libxml2.so.2,
 # libicuuc.so.70, libtinfo.so.5 which are not installed on newer Ubuntu runners)
 mkdir -p "$HOME/toolchain-libs"
