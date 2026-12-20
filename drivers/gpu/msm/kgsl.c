@@ -4,6 +4,7 @@
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
+#include <linux/elish_frame.h>
 #include <uapi/linux/sched/types.h>
 #include <linux/ctype.h>
 #include <linux/debugfs.h>
@@ -2021,6 +2022,8 @@ long kgsl_ioctl_submit_commands(struct kgsl_device_private *dev_priv,
 
 	result = device->ftbl->queue_cmds(dev_priv, context, drawobj,
 			i, &param->timestamp);
+	if (!result && (param->flags & KGSL_DRAWOBJ_END_OF_FRAME))
+		elish_frame_submit();
 
 done:
 	/*
@@ -2118,6 +2121,8 @@ long kgsl_ioctl_gpu_command(struct kgsl_device_private *dev_priv,
 
 	result = device->ftbl->queue_cmds(dev_priv, context, drawobj,
 				i, &param->timestamp);
+	if (!result && (param->flags & KGSL_DRAWOBJ_END_OF_FRAME))
+		elish_frame_submit();
 
 done:
 	/*

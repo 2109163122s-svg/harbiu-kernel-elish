@@ -63,7 +63,7 @@
 #include <asm/cacheflush.h>
 #ifdef CONFIG_REKERNEL
 #include <uapi/asm/signal.h>
-#include <../drivers/rekernel/rekernel.h>
+#include <net/rekernel.h>
 #endif /* CONFIG_REKERNEL */
 #include "audit.h"	/* audit_signal_info() */
 
@@ -1293,8 +1293,7 @@ int do_send_sig_info(int sig, struct siginfo *info, struct task_struct *p,
 
 	trace_android_vh_do_send_sig_info(sig, current, p);
 #ifdef CONFIG_REKERNEL
-	if (sig == SIGKILL || sig == SIGTERM || sig == SIGABRT || sig == SIGQUIT)
-		rekernel_report(SIGNAL, sig, task_tgid_nr(current), current, task_tgid_nr(p), p, false, NULL);
+	rekernel_signal_report(sig, current, p);
 #endif /* CONFIG_REKERNEL */
 #ifdef CONFIG_MILLET
 	if (sig == SIGKILL

@@ -6,6 +6,9 @@
 #include "compress.h"
 #include <linux/module.h>
 #include <linux/lz4.h>
+#if defined(CONFIG_ARM64) && defined(CONFIG_KERNEL_MODE_NEON) && defined(CONFIG_EROFS_FS)
+#include "../../lib/lz4/lz4armv8/lz4accel.h"
+#endif
 
 #ifndef LZ4_DISTANCE_MAX	/* history window size */
 #define LZ4_DISTANCE_MAX 65535	/* set to maximum value by default */
@@ -227,6 +230,33 @@ static int z_erofs_lz4_decompress(struct z_erofs_decompress_req *rq, u8 *dst)
 
 	out = dst + rq->pageofs_out;
 	/* legacy format could compress extra data in a pcluster. */
+	#ifdef __ARCH_HAS_LZ4_ACCELERATOR
+	if (!rq->inplace_io && rq->inputsize > LZ4_FAST_MARGIN &&
+	    rq->outputsize > LZ4_FAST_MARGIN && lz4_decompress_accel_enable()) {
+		const u8 *begin = src + inputmargin, *ip = begin;
+		u8 *op = out;
+		int prefix, left, remain;
+
+		ret = lz4_decompress_asm(&op, out, out + rq->outputsize - LZ4_FAST_MARGIN,
+					 &ip, begin + rq->inputsize - LZ4_FAST_MARGIN, false);
+		if (ret || op < (u8 *)out || op > (u8 *)out + rq->outputsize ||
+		    ip < begin || ip > begin + rq->inputsize) {
+			ret = -EIO;
+		} else {
+			prefix = op - (u8 *)out;
+			left = rq->outputsize - prefix;
+			remain = rq->inputsize - (ip - begin);
+			if (rq->partial_decoding || !support_0padding)
+				ret = LZ4_decompress_safe_partial_usingDict((const char *)ip,
+					(char *)op, remain, left, left, out, prefix);
+			else
+				ret = LZ4_decompress_safe_usingDict((const char *)ip,
+					(char *)op, remain, left, out, prefix);
+			if (ret >= 0)
+				ret += prefix;
+		}
+	} else
+#endif
 	if (rq->partial_decoding || !support_0padding)
 		ret = LZ4_decompress_safe_partial(src + inputmargin, out,
 				rq->inputsize, rq->outputsize, rq->outputsize);

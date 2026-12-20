@@ -12,6 +12,8 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include "sched.h"
+#include <linux/elish_frame.h>
+#include <linux/moduleparam.h>
 
 #include <linux/sched/cpufreq.h>
 #include <trace/events/power.h>
@@ -63,6 +65,8 @@ struct sugov_policy {
 
 struct sugov_cpu {
 	struct update_util_data	update_util;
+	unsigned int frame_scale, frame_tier;
+	unsigned long frame_floor;
 	struct sugov_policy	*sg_policy;
 	unsigned int		cpu;
 
@@ -635,6 +639,90 @@ static inline bool sugov_cpu_is_busy(struct sugov_cpu *sg_cpu) { return false; }
 #define DEFAULT_CPU0_RTG_BOOST_FREQ 1000000
 #define DEFAULT_CPU4_RTG_BOOST_FREQ 0
 #define DEFAULT_CPU7_RTG_BOOST_FREQ 0
+#ifdef CONFIG_SCHED_WALT
+/* Only successful Adreno end-of-frame submissions from related app threads.
+ * No polling, policy minimum changes or work queued from the scheduler. */
+static bool frame_boost = true;
+static unsigned int frame_target;
+module_param(frame_boost, bool, 0644);
+module_param(frame_target, uint, 0644);
+
+static DEFINE_RAW_SPINLOCK(frame_lock);
+static pid_t frame_owner;
+static u64 frame_last, frame_ema, frame_budget;
+static unsigned int frame_late, frame_samples, frame_level;
+static unsigned long frame_until;
+
+void elish_frame_submit(void)
+{
+	unsigned long flags;
+	unsigned int fps = READ_ONCE(frame_target);
+	u64 now, dt;
+	pid_t owner = current->tgid;
+
+	if (!READ_ONCE(frame_boost) || !READ_ONCE(current->grp) ||
+	    __kuid_val(current_uid()) % 100000 < 10000)
+		return;
+	raw_spin_lock_irqsave(&frame_lock, flags);
+	now = ktime_get_ns();
+	dt = now - frame_last;
+	if (owner != frame_owner || dt > 250 * NSEC_PER_MSEC) {
+		WRITE_ONCE(frame_owner, owner);
+		frame_last = now;
+		frame_samples = frame_late = 0;
+		frame_ema = frame_budget = 0;
+		WRITE_ONCE(frame_level, 0);
+		goto out;
+	}
+	if (dt < 5 * NSEC_PER_MSEC)
+		goto out;
+	frame_last = now;
+	frame_ema = frame_ema ? (frame_ema * 3 + dt) / 4 : dt;
+	if (fps >= 24 && fps <= 144)
+		frame_budget = NSEC_PER_SEC / fps;
+	else if (!frame_budget || frame_samples >= 30) {
+		frame_budget = frame_ema < 10000000 ? 8333333 :
+			frame_ema < 14000000 ? 11111111 :
+			frame_ema < 21000000 ? 16666667 :
+			frame_ema < 29000000 ? 25000000 : 33333333;
+		frame_samples = 0;
+	}
+	frame_samples++;
+	if (dt > frame_budget * 11 / 10)
+		frame_late = min(frame_late + 1, 8U);
+	else if (frame_late)
+		frame_late--;
+	WRITE_ONCE(frame_until, jiffies + msecs_to_jiffies(50));
+	WRITE_ONCE(frame_level, frame_late >= 5 ? 2 : frame_late >= 2);
+out:
+	raw_spin_unlock_irqrestore(&frame_lock, flags);
+}
+
+static unsigned long frame_floor(struct sugov_cpu *cpu, unsigned long scale)
+{
+	unsigned int tier = READ_ONCE(frame_level);
+	struct task_struct *p;
+
+	if (!tier || !READ_ONCE(frame_boost) ||
+	    time_after_eq(jiffies, READ_ONCE(frame_until)))
+		return 0;
+	rcu_read_lock();
+	p = READ_ONCE(cpu_rq(cpu->cpu)->curr);
+	if (!p || READ_ONCE(p->tgid) != READ_ONCE(frame_owner) ||
+	    !READ_ONCE(p->grp))
+		tier = 0;
+	rcu_read_unlock();
+	if (!tier)
+		return 0;
+	if (cpu->frame_tier != tier || cpu->frame_scale != scale) {
+		cpu->frame_tier = tier;
+		cpu->frame_scale = scale;
+		cpu->frame_floor = scale * (tier == 2 ? 70 : 50) / 100;
+	}
+	return cpu->frame_floor;
+}
+#endif
+
 static void sugov_walt_adjust(struct sugov_cpu *sg_cpu, unsigned long *util,
 			      unsigned long *max)
 {
@@ -649,6 +737,9 @@ static void sugov_walt_adjust(struct sugov_cpu *sg_cpu, unsigned long *util,
 	if (use_pelt())
 		return;
 
+#ifdef CONFIG_SCHED_WALT
+	*util = max(*util, frame_floor(sg_cpu, *max));
+#endif
 	if (is_rtg_boost)
 		*util = max(*util, sg_policy->rtg_boost_util);
 
@@ -820,13 +911,14 @@ sugov_update_shared(struct update_util_data *hook, u64 time, unsigned int flags)
 	struct sugov_policy *sg_policy = sg_cpu->sg_policy;
 	unsigned long hs_util, boost_util;
 	unsigned int next_f;
+	unsigned long irqflags;
 
 	if (!sg_policy->tunables->pl && flags & SCHED_CPUFREQ_PL)
 		return;
 
 	sg_cpu->util = sugov_get_util(sg_cpu);
 	sg_cpu->flags = flags;
-	raw_spin_lock(&sg_policy->update_lock);
+	raw_spin_lock_irqsave(&sg_policy->update_lock, irqflags);
 
 	if (sg_policy->max != sg_cpu->max) {
 		sg_policy->max = sg_cpu->max;
@@ -861,7 +953,7 @@ sugov_update_shared(struct update_util_data *hook, u64 time, unsigned int flags)
 			sugov_deferred_update(sg_policy, time, next_f);
 	}
 
-	raw_spin_unlock(&sg_policy->update_lock);
+	raw_spin_unlock_irqrestore(&sg_policy->update_lock, irqflags);
 }
 
 static void sugov_work(struct kthread_work *work)

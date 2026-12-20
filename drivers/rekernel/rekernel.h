@@ -1,34 +1,62 @@
-#ifndef __REKERNEL_H
-#define __REKERNEL_H
+#ifndef REKERNEL_H
+#define REKERNEL_H
 
-#include <linux/types.h>
-#include <linux/cgroup.h>
-#include <linux/freezer.h>
-#include <uapi/linux/android/binder.h>
+/* Re:Kernel version, single source of truth (used in logs and the version query). */
+#define REKERNEL_MAJOR_VERSION		"11.7"
 
-enum report_type {
-	BINDER,
-	SIGNAL,
-#ifdef CONFIG_REKERNEL_NETWORK
-	NETWORK,
-#endif /* CONFIG_REKERNEL_NETWORK */
+#define MIN_USERAPP_UID			(10000)
+#define MAX_SYSTEM_UID			(2000)
+#define SYSTEM_APP_UID			(1000)
+#define RESERVE_ORDER			17
+#define WARN_AHEAD_SPACE		(1 << RESERVE_ORDER)
+#define INTERFACETOKEN_BUFF_SIZE	(140)
+#define PARCEL_OFFSET			(16) /* sync with the writeInterfaceToken */
+#define LINE_ERROR			(-1)
+#define LINE_SUCCESS			(0)
+
+/*
+ * Legacy raw-netlink protocol commands from userspace.
+ */
+enum rekernel_cmd_type {
+	REKERNEL_CMD_REMOVE_PROC = 1,
+	REKERNEL_CMD_ADD_MONITOR_NET = 2,
+	REKERNEL_CMD_DEL_MONITOR_NET = 3,
 };
-enum binder_type {
-	REPLY,
-	TRANSACTION,
-	OVERFLOW,
+
+struct rekernel_cmd {
+	int type;
 };
 
-static inline bool jobctl_frozen(struct task_struct* task) {
-	return ((task->jobctl & JOBCTL_TRAP_FREEZE) != 0);
-}
-static inline bool rekernel_frozen_task_group(struct task_struct* task) {
-	return (jobctl_frozen(task) || cgroup_freezing(task));
-}
+struct rekernel_monitor_net_args {
+	int uid;
+};
 
-extern void rekernel_report(int reporttype, int type, pid_t src_pid, struct task_struct* src, pid_t dst_pid, struct task_struct* dst, bool oneway, struct binder_transaction_data* tr);
-extern void binder_reply_handler(pid_t src_pid, struct task_struct* src, pid_t dst_pid, struct task_struct* dst, bool oneway, struct binder_transaction_data* tr);
-extern void binder_trans_handler(pid_t src_pid, struct task_struct* src, pid_t dst_pid, struct task_struct* dst, bool oneway, struct binder_transaction_data* tr);
-extern void binder_overflow_handler(pid_t src_pid, struct task_struct* src, pid_t dst_pid, struct task_struct* dst, bool oneway, struct binder_transaction_data* tr);
+/*
+ * Generic Netlink protocol ABI (v10+/v11+).
+ */
+#define REKERNEL_GENL_FAMILY_NAME	"rekernel"
+#define REKERNEL_GENL_VERSION		1
+#define REKERNEL_GENL_MCGRP_NAME	"events"
 
-#endif /* __REKERNEL_H */
+/* generic netlink commands */
+enum rekernel_genl_cmd {
+	REKERNEL_C_UNSPEC,
+	REKERNEL_C_EVENT,		/* kernel -> user, multicast event (REKERNEL_A_MSG) */
+	REKERNEL_C_ADD_MONITOR_NET,	/* user -> kernel, add uid (carries REKERNEL_A_UID) */
+	REKERNEL_C_DEL_MONITOR_NET,	/* user -> kernel, remove uid (carries REKERNEL_A_UID) */
+	REKERNEL_C_GET_VERSION,		/* user -> kernel, query version; replies unicast with REKERNEL_A_MSG */
+	__REKERNEL_C_MAX,
+};
+#define REKERNEL_C_MAX (__REKERNEL_C_MAX - 1)
+
+/* generic netlink attributes */
+enum rekernel_genl_attr {
+	REKERNEL_A_UNSPEC,
+	REKERNEL_A_MSG,		/* string: event payload in "key=value,...;" format */
+	REKERNEL_A_UID,		/* u32: uid to monitor for MONITOR_NET */
+	REKERNEL_A_PID,		/* u32: pid */
+	__REKERNEL_A_MAX,
+};
+#define REKERNEL_A_MAX (__REKERNEL_A_MAX - 1)
+
+#endif /* REKERNEL_H */
