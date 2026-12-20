@@ -378,6 +378,7 @@ schedtune_cpu_margin_with(unsigned long util, int cpu, struct task_struct *p);
  * based on the task model parameters and gives the minimal utilization
  * required to meet deadlines.
  */
+#ifndef CONFIG_SCHED_WALT
 static unsigned long walt_gov_cpu_util(int cpu, unsigned long util_cfs,
 				 unsigned long max, enum schedutil_type type,
 				 struct task_struct *p)
@@ -467,6 +468,7 @@ static unsigned long walt_gov_cpu_util(int cpu, unsigned long util_cfs,
 
 	return min(max, util);
 }
+#endif /* !CONFIG_SCHED_WALT */
 
 #ifdef CONFIG_SCHED_WALT
 static unsigned long sugov_get_util(struct sugov_cpu *sg_cpu)
