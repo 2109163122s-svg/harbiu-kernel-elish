@@ -1509,7 +1509,7 @@ static bool try_to_unmap_one(struct page *page, struct vm_area_struct *vma,
 
 		/* Nuke the page table entry. */
 		flush_cache_page(vma, address, pte_pfn(*pvmw.pte));
-		if (should_defer_flush(mm, flags)) {
+		if (!PageMemcomp(page) && should_defer_flush(mm, flags)) {
 			/*
 			 * We clear the PTE but do not flush so potentially
 			 * a remote CPU could still be writing to the page.
@@ -1596,7 +1596,8 @@ static bool try_to_unmap_one(struct page *page, struct vm_area_struct *vma,
 			 * reference before modifying the PTE so failure leaves
 			 * the page present and mapped.
 			 */
-			if (!memcomp_token_get(swp_offset(entry))) {
+			if (!memcomp_snapshot_valid(page) ||
+			    !memcomp_token_get(swp_offset(entry))) {
 				set_pte_at(mm, address, pvmw.pte, pteval);
 				ret = false;
 				page_vma_mapped_walk_done(&pvmw);

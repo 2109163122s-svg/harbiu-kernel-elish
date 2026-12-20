@@ -18,6 +18,7 @@ bool memcomp_available(void);
  * to the token.  Returns 0 on success.
  */
 int memcomp_prepare_page(struct page *page);
+bool memcomp_snapshot_valid(struct page *page);
 
 /*
  * Undo a prepared store after an unmap failure (or a failed page freeze):
@@ -44,6 +45,11 @@ unsigned int memcomp_do_swap_page(struct vm_fault *vmf, unsigned long token);
 #else /* !CONFIG_MEMCOMP */
 
 static inline bool memcomp_available(void)
+{
+	return false;
+}
+
+static inline bool memcomp_snapshot_valid(struct page *page)
 {
 	return false;
 }

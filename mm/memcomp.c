@@ -43,6 +43,7 @@ struct memcomp_slot {
 	unsigned long token;
 	unsigned long handle;
 	u32 csize;
+	void *snapshot; /* owned by the locked page until unmap completes */
 	struct rcu_head rcu;
 };
 
@@ -137,10 +138,9 @@ void memcomp_token_put(unsigned long token)
 	memcomp_slot_put(slot);
 }
 
-static int memcomp_compress_page(struct page *page, void *out,
+static int memcomp_compress_page(void *src, void *out,
 				 unsigned int *outlen)
 {
-	void *src = page_address(page);
 	unsigned int dlen = PAGE_SIZE;
 	int ret;
 
@@ -188,7 +188,7 @@ static int memcomp_decompress_page(struct memcomp_slot *slot, struct page *page)
 	return 0;
 }
 
-int memcomp_prepare_page(struct page *page)
+static int memcomp_store_snapshot(struct page *page, void *snapshot)
 {
 	struct memcomp_slot *slot;
 	void *cbuf;
@@ -198,19 +198,11 @@ int memcomp_prepare_page(struct page *page)
 	unsigned int clen;
 	int id;
 
-	if (!memcomp_available())
-		return -EOPNOTSUPP;
-
-	if (!page || !PageAnon(page) || !PageSwapBacked(page) ||
-	    PageSwapCache(page) || PageKsm(page) || PageTransCompound(page) ||
-	    PageUnevictable(page) || PageMemcomp(page) || !page_mapped(page))
-		return -EINVAL;
-
 	cbuf = kmalloc(PAGE_SIZE, GFP_ATOMIC);
 	if (!cbuf)
 		return -ENOMEM;
 
-	if (memcomp_compress_page(page, cbuf, &clen)) {
+	if (memcomp_compress_page(snapshot, cbuf, &clen)) {
 		kfree(cbuf);
 		atomic64_inc(&memcomp_stat.failed);
 		return -E2BIG;
@@ -236,6 +228,7 @@ int memcomp_prepare_page(struct page *page)
 	}
 
 	memset(slot, 0, sizeof(*slot));
+	slot->snapshot = snapshot;
 	slot->handle = handle;
 	slot->csize = clen;
 	atomic_set(&slot->refs, 1);	/* owner reference */
@@ -264,6 +257,61 @@ int memcomp_prepare_page(struct page *page)
 	atomic64_add(PAGE_SIZE, &memcomp_stat.logical_bytes);
 	atomic64_add(clen, &memcomp_stat.compressed_bytes);
 	return 0;
+}
+
+int memcomp_prepare_page(struct page *page)
+{
+	void *snapshot;
+	int ret;
+
+	if (!memcomp_available())
+		return -EOPNOTSUPP;
+	if (!page || !PageAnon(page) || !PageSwapBacked(page) ||
+	    PageSwapCache(page) || PageKsm(page) || PageTransCompound(page) ||
+	    PageUnevictable(page) || PageMemcomp(page) || !page_address(page) ||
+	    page_mapcount(page) != 1 || page_count(page) != 2)
+		return -EINVAL;
+
+	/* The page lock does not serialize userspace stores. Compress a private
+	 * copy and validate it after clearing the only PTE and flushing its TLB.
+	 */
+	snapshot = kmemdup(page_address(page), PAGE_SIZE, GFP_NOWAIT);
+	if (!snapshot)
+		return -ENOMEM;
+	ret = memcomp_store_snapshot(page, snapshot);
+	if (ret)
+		kfree(snapshot);
+	return ret;
+}
+
+bool memcomp_snapshot_valid(struct page *page)
+{
+	struct memcomp_slot *slot;
+	bool valid;
+
+	if (page_mapcount(page) != 1 || page_count(page) != 2)
+		return false;
+	rcu_read_lock();
+	slot = idr_find(&memcomp_idr, page_private(page));
+	valid = slot && slot->snapshot &&
+		!memcmp(slot->snapshot, page_address(page), PAGE_SIZE);
+	rcu_read_unlock();
+	return valid;
+}
+
+static void memcomp_release_owner(unsigned long token)
+{
+	struct memcomp_slot *slot;
+
+	/* The owner reference pins this slot throughout the lookup. */
+	rcu_read_lock();
+	slot = idr_find(&memcomp_idr, token);
+	rcu_read_unlock();
+	if (WARN_ON_ONCE(!slot))
+		return;
+	kfree(slot->snapshot);
+	slot->snapshot = NULL;
+	memcomp_slot_put(slot);
 }
 
 /*
@@ -342,7 +390,7 @@ void memcomp_abort_page(struct page *page)
 
 	ClearPageMemcomp(page);
 	set_page_private(page, 0);
-	memcomp_token_put(token);
+	memcomp_release_owner(token);
 	atomic64_inc(&memcomp_stat.aborted);
 }
 
@@ -357,7 +405,7 @@ void memcomp_complete_page(struct page *page)
 	ClearPageMemcomp(page);
 	set_page_private(page, 0);
 	/* Drop the owner reference; PTE references keep the slot alive. */
-	memcomp_token_put(token);
+	memcomp_release_owner(token);
 }
 
 unsigned int memcomp_do_swap_page(struct vm_fault *vmf, unsigned long token)
@@ -368,9 +416,16 @@ unsigned int memcomp_do_swap_page(struct vm_fault *vmf, unsigned long token)
 	struct mem_cgroup *memcg = NULL;
 	struct page *page;
 	pte_t orig_pte, pte;
-	unsigned int ret = 0;
+	int ret;
 
+	/* A competing fault may already have released or reused this ID. */
+	vmf->pte = pte_offset_map_lock(mm, vmf->pmd, vmf->address, &vmf->ptl);
+	if (!pte_same(*vmf->pte, vmf->orig_pte)) {
+		pte_unmap_unlock(vmf->pte, vmf->ptl);
+		return 0;
+	}
 	slot = memcomp_slot_get(token);
+	pte_unmap_unlock(vmf->pte, vmf->ptl);
 	if (!slot) {
 		pr_err_ratelimited("fault on unknown token %lu\n", token);
 		return VM_FAULT_SIGBUS;
@@ -382,11 +437,12 @@ unsigned int memcomp_do_swap_page(struct vm_fault *vmf, unsigned long token)
 		return VM_FAULT_OOM;
 	}
 
-	if (memcomp_decompress_page(slot, page)) {
+	ret = memcomp_decompress_page(slot, page);
+	if (ret) {
 		put_page(page);
 		memcomp_slot_put(slot);
 		atomic64_inc(&memcomp_stat.failed);
-		return VM_FAULT_SIGBUS;
+		return ret == -ENOMEM ? VM_FAULT_OOM : VM_FAULT_SIGBUS;
 	}
 
 	if (mem_cgroup_try_charge_delay(page, mm, GFP_KERNEL, &memcg, false)) {
