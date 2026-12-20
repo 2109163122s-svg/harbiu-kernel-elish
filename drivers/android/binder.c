@@ -75,6 +75,13 @@
 
 #ifdef CONFIG_MILLET
 #include <linux/millet.h>
+#else
+#include <linux/cgroup.h>
+static inline bool frozen_task_group(struct task_struct *task)
+{
+	return (freezing(task) || frozen(task) ||
+		cgroup_task_freeze(task) || cgroup_task_frozen(task));
+}
 #endif
 #ifdef CONFIG_TASK_DELAY_ACCT
 #include <linux/delayacct.h>
