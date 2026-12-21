@@ -252,15 +252,18 @@ static int ktz8866_probe(struct i2c_client *client,
 		return ret;
 	}
 
-	ret = devm_gpio_request_one(&client->dev, bd->pdata->panelid_gpio,
-				    GPIOF_IN, "panel_id");
-	if (ret < 0) {
-		dev_err(&client->dev, "unable to request panel_id GPIO\n");
-		return ret;
+	/* Elish omits the panel ID line. Preserve the original low default. */
+	g_ktz8866_led.panel_id = 0;
+	if (bd->pdata->panelid_gpio != -ENOENT) {
+		if (!gpio_is_valid(bd->pdata->panelid_gpio))
+			return bd->pdata->panelid_gpio < 0 ?
+				bd->pdata->panelid_gpio : -EINVAL;
+		ret = devm_gpio_request_one(&client->dev, bd->pdata->panelid_gpio,
+					    GPIOF_IN, "panel_id");
+		if (ret)
+			return ret;
+		g_ktz8866_led.panel_id = gpio_get_value(bd->pdata->panelid_gpio);
 	}
-
-	gpio_direction_input(bd->pdata->panelid_gpio);
-	g_ktz8866_led.panel_id = gpio_get_value(bd->pdata->panelid_gpio);
 
 	if (!backlight_conf_disable) {
 		dev_warn(&client->dev, "ktz8866 ktz8866_backlight_conf\n");

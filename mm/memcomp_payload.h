@@ -104,6 +104,9 @@ static int memcomp_store_snapshot(struct page *page, void *snapshot, bool bg)
 
 	if (!ctx)
 		return -EAGAIN;
+	/* Stop LZ4 at the largest payload we would accept anyway. */
+	if (mc_bounded_lz4)
+		len = PAGE_SIZE - 256;
 	if (crypto_comp_compress(ctx->tfm, snapshot, PAGE_SIZE, ctx->buf, &len) ||
 	    !len || len > PAGE_SIZE - 256) {
 		atomic64_inc(&mc_skip);
@@ -296,6 +299,8 @@ static void mc_cold_batch(void)
 	unsigned int n;
 
 	for (n = 0; n < 32; n++) {
+		if (n >= 4 && elish_fast_frame_active())
+			break;
 		spin_lock(&memcomp_idr_lock);
 		slot = idr_get_next(&memcomp_idr, &cursor);
 		if (!slot) {

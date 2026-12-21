@@ -656,7 +656,7 @@ module_param(frame_target, uint, 0644);
 static DEFINE_RAW_SPINLOCK(frame_lock);
 static pid_t frame_owner;
 static u64 frame_last, frame_ema, frame_budget;
-static unsigned int fast_samples;
+static unsigned int fast_samples, slow_samples;
 static unsigned int frame_late, frame_samples, frame_level;
 static unsigned long frame_until;
 static bool frame_fast;
@@ -683,7 +683,7 @@ void elish_frame_submit(void)
 	if (owner != frame_owner || dt > 250 * NSEC_PER_MSEC) {
 		WRITE_ONCE(frame_owner, owner);
 		frame_last = now;
-		fast_samples = frame_samples = frame_late = 0;
+		slow_samples = fast_samples = frame_samples = frame_late = 0;
 		frame_ema = frame_budget = 0;
 		WRITE_ONCE(frame_fast, false);
 		WRITE_ONCE(frame_level, 0);
@@ -700,7 +700,13 @@ void elish_frame_submit(void)
 		 * without waiting for the old 30-sample window to expire. */
 		fast_samples = dt >= 6500000 && dt < 9800000 ?
 				min(fast_samples + 1, 2U) : 0;
-		if (fast_samples == 2 && frame_budget != 8333333) {
+		/* Avoid treating a sustained 60 Hz transition as missed 120 Hz frames. */
+		slow_samples = dt >= 15500000 && dt <= 17800000 ?
+				min(slow_samples + 1, 3U) : 0;
+		if (slow_samples == 3 && frame_budget == 8333333) {
+			frame_budget = 16666667;
+			frame_samples = frame_late = 0;
+		} else if (fast_samples == 2 && frame_budget != 8333333) {
 			frame_budget = 8333333;
 			frame_samples = frame_late = 0;
 		} else if (!frame_budget || frame_samples >= 30) {
@@ -712,6 +718,9 @@ void elish_frame_submit(void)
 		}
 	}
 	frame_samples++;
+	/* Hold the owner floor through one recovery frame, not an idle period. */
+	if (frame_budget == 8333333 && !frame_late && dt > frame_budget * 11 / 10)
+		frame_late = 1;
 	if (dt > frame_budget * 11 / 10)
 		frame_late = min(frame_late + 1, 8U);
 	else if (frame_late)

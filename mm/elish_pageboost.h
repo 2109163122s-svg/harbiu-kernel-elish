@@ -2,6 +2,7 @@
 #include <linux/elish_v7.h>
 #include <linux/moduleparam.h>
 #include <linux/hash.h>
+#include <linux/elish_frame.h>
 
 static bool pageboost = true;
 module_param(pageboost, bool, 0600);
@@ -52,7 +53,7 @@ static void elish_record_miss(struct file *file, pgoff_t index)
 		e->valid = true;
 	}
 	spin_unlock(&pb_lock);
-	if (replay && next > index && next - index >= file->f_ra.ra_pages &&
+	if (replay && !elish_fast_frame_active() && next > index && next - index >= file->f_ra.ra_pages &&
 	    next < DIV_ROUND_UP(i_size_read(inode), PAGE_SIZE) &&
 	    global_zone_page_state(NR_FREE_PAGES) > totalram_pages / 16)
 		force_page_cache_readahead(file->f_mapping, file, next,

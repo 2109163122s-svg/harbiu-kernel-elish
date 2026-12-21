@@ -109,6 +109,7 @@ static struct kmem_cache *memcomp_slot_cache;
 static struct zs_pool *memcomp_pool;
 static struct crypto_comp *memcomp_tfm;
 static const char *memcomp_comp_name;
+static bool mc_bounded_lz4;
 static struct crypto_comp *mc_zread, *mc_zwrite, *mc_decode;
 static void *mc_scratch;
 
@@ -234,6 +235,7 @@ void memcomp_token_put(unsigned long token)
 	memcomp_slot_put(slot);
 }
 
+#include <linux/elish_frame.h>
 #include "memcomp_payload.h"
 
 int memcomp_prepare_page(struct page *page)
@@ -613,6 +615,7 @@ got_comp:
 	}
 
 	memcomp_comp_name = memcomp_active_compressor;
+	mc_bounded_lz4 = !strcmp(memcomp_comp_name, "lz4");
 	mc_read_tfm = crypto_alloc_comp(memcomp_comp_name, 0, 0);
 	mc_read_buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
 	if (IS_ERR(mc_read_tfm) || !mc_read_buf) {
