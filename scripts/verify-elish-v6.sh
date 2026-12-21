@@ -35,11 +35,11 @@ args=(ARCH=arm64 SUBARCH=arm64 O=out "CC=ccache clang" HOSTCC=clang
       CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
       LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip)
 make "${args[@]}" elish_defconfig
-scripts/config --file out/.config -d SECURITY_SELINUX_AVC_STATS -e BBG -d KSU -d KPM -d CFI_PERMISSIVE -d PAGE_REPORTING -d FUSE_BPF
+scripts/config --file out/.config -d THINLTO -d SECURITY_SELINUX_AVC_STATS -e BBG -d KSU -d KPM -d CFI_PERMISSIVE -d PAGE_REPORTING -d FUSE_BPF
 make "${args[@]}" olddefconfig
 require_enabled=(
     TCP_CONG_BBR2 F2FS_FS_COMPRESSION MQ_IOSCHED_DEADLINE XIAOMI_MIUI
-    THINLTO STACKPROTECTOR_STRONG CFI_CLANG SECURITY_SELINUX BBG BLK_CGROUP_IOCOST BLK_CGROUP_IOPRIO RCU_LAZY
+    STACKPROTECTOR_STRONG CFI_CLANG SECURITY_SELINUX BBG BLK_CGROUP_IOCOST BLK_CGROUP_IOPRIO RCU_LAZY
     TRANSPARENT_HUGEPAGE TRANSPARENT_HUGEPAGE_MADVISE IOSCHED_BFQ BFQ_GROUP_IOSCHED
     MQ_IOSCHED_KYBER MQ_IOSCHED_ADIOS CRYPTO_ZSTD THP_SWAP MEMCOMP LRU_GEN LRU_GEN_ENABLED
     DAMON DAMON_VADDR DAMON_PADDR DAMON_SYSFS DAMON_RECLAIM DAMON_LRU_SORT
@@ -52,7 +52,7 @@ for feature in "${require_enabled[@]}"; do
     grep -qx "CONFIG_${feature}=y" out/.config || { echo "Missing $feature" >&2; exit 1; }
 done
 grep -qx 'CONFIG_UCLAMP_BUCKETS_COUNT=20' out/.config
-if grep -Eq '^CONFIG_(SECURITY_SELINUX_AVC_STATS|KSU|KPM|PAGE_REPORTING|CFI_PERMISSIVE)=[ym]$' out/.config; then
+if grep -Eq '^CONFIG_(THINLTO|SECURITY_SELINUX_AVC_STATS|KSU|KPM|PAGE_REPORTING|CFI_PERMISSIVE)=[ym]$' out/.config; then
     echo "Unexpected root, page reporting or permissive CFI configuration" >&2
     exit 1
 fi
@@ -77,4 +77,4 @@ CFI enforcing, SELinux and Baseband Guard retained. No KernelSU added.
 V8README
 (cd v8-validation && sha256sum Image kernel.config source-commit.txt > SHA256SUMS)
 # The already authorized build workflow collects ZIPs. This one contains only build files.
-(cd v8-validation && zip -q -0 "../elish-V8-CI-VERIFICATION-NOT-FLASHABLE.zip" Image kernel.config source-commit.txt SHA256SUMS README.txt)
+(cd v8-validation && zip -q -0 "../elish-V8-FullLTO-CI-VERIFICATION-NOT-FLASHABLE.zip" Image kernel.config source-commit.txt SHA256SUMS README.txt)
