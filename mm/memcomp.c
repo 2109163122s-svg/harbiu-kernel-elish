@@ -76,7 +76,7 @@ struct memcomp_restore_arg {
 
 static DEFINE_IDR(memcomp_idr);
 static DEFINE_SPINLOCK(memcomp_idr_lock);
-#define MC_CTXS 3
+#define MC_CTXS 5
 struct mc_ctx {
 	struct crypto_comp *tfm;
 	void *buf;
@@ -84,6 +84,9 @@ struct mc_ctx {
 };
 static struct mc_ctx mc_ctx[MC_CTXS];
 static DEFINE_MUTEX(mc_read_lock);
+static DEFINE_MUTEX(mc_extra_lock);
+static void *mc_extra_buf;
+static struct crypto_comp *mc_extra_tfm;
 static void *mc_read_buf;
 static struct crypto_comp *mc_read_tfm;
 static atomic64_t mc_live, mc_bytes, mc_dup, mc_delta, mc_miss, mc_skip, mc_wb;
@@ -628,6 +631,13 @@ got_comp:
 			break;
 		}
 		mc_ctx[i].buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
+	}
+	/* Optional second lane for concurrent faults on non-ZSTD pages. */
+	mc_extra_tfm = crypto_alloc_comp(memcomp_comp_name, 0, 0);
+	if (!IS_ERR(mc_extra_tfm)) {
+		mc_extra_buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
+		if (!mc_extra_buf)
+			crypto_free_comp(mc_extra_tfm);
 	}
 	mc_init_cold();
 	mc_start = jiffies + min(mc_delay, 3600U) * HZ;

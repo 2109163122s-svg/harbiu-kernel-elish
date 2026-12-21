@@ -2156,7 +2156,7 @@ static void binder_free_transaction(struct binder_transaction *t)
 	unsigned int threshold = READ_ONCE(slow_txn_ms);
 
 	if (threshold && t->v7_start_ns) {
-		u64 elapsed = ktime_get_ns() - t->v7_start_ns;
+		u64 elapsed = ktime_get_coarse_ns() - t->v7_start_ns;
 
 		if (elapsed >= (u64)threshold * NSEC_PER_MSEC)
 			pr_info_ratelimited("binder: slow txn id=%d code=%u flags=%x duration=%llu ms\n",
@@ -3428,7 +3428,7 @@ static void binder_transaction(struct binder_proc *proc,
 	binder_stats_created(BINDER_STAT_TRANSACTION_COMPLETE);
 
 	t->debug_id = t_debug_id;
-	t->v7_start_ns = ktime_get_ns();
+	t->v7_start_ns = READ_ONCE(slow_txn_ms) ? ktime_get_coarse_ns() : 0;
 
 	if (reply)
 		binder_debug(BINDER_DEBUG_TRANSACTION,

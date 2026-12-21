@@ -656,8 +656,16 @@ module_param(frame_target, uint, 0644);
 static DEFINE_RAW_SPINLOCK(frame_lock);
 static pid_t frame_owner;
 static u64 frame_last, frame_ema, frame_budget;
+static unsigned int fast_samples;
 static unsigned int frame_late, frame_samples, frame_level;
 static unsigned long frame_until;
+static bool frame_fast;
+
+bool elish_fast_frame_active(void)
+{
+	return READ_ONCE(frame_boost) && READ_ONCE(frame_fast) &&
+		time_before(jiffies, READ_ONCE(frame_until));
+}
 
 void elish_frame_submit(void)
 {
@@ -675,8 +683,9 @@ void elish_frame_submit(void)
 	if (owner != frame_owner || dt > 250 * NSEC_PER_MSEC) {
 		WRITE_ONCE(frame_owner, owner);
 		frame_last = now;
-		frame_samples = frame_late = 0;
+		fast_samples = frame_samples = frame_late = 0;
 		frame_ema = frame_budget = 0;
+		WRITE_ONCE(frame_fast, false);
 		WRITE_ONCE(frame_level, 0);
 		goto out;
 	}
@@ -686,20 +695,30 @@ void elish_frame_submit(void)
 	frame_ema = frame_ema ? (frame_ema * 3 + dt) / 4 : dt;
 	if (fps >= 24 && fps <= 144)
 		frame_budget = NSEC_PER_SEC / fps;
-	else if (!frame_budget || frame_samples >= 30) {
-		frame_budget = frame_ema < 10000000 ? 8333333 :
-			frame_ema < 14000000 ? 11111111 :
-			frame_ema < 21000000 ? 16666667 :
-			frame_ema < 29000000 ? 25000000 : 33333333;
-		frame_samples = 0;
+	else {
+		/* Two consecutive fast intervals detect a 60 -> 120 Hz transition
+		 * without waiting for the old 30-sample window to expire. */
+		fast_samples = dt >= 6500000 && dt < 9800000 ?
+				min(fast_samples + 1, 2U) : 0;
+		if (fast_samples == 2 && frame_budget != 8333333) {
+			frame_budget = 8333333;
+			frame_samples = frame_late = 0;
+		} else if (!frame_budget || frame_samples >= 30) {
+			frame_budget = fast_samples == 2 || frame_ema < 10000000 ? 8333333 :
+				frame_ema < 14000000 ? 11111111 :
+				frame_ema < 21000000 ? 16666667 :
+				frame_ema < 29000000 ? 25000000 : 33333333;
+			frame_samples = 0;
+		}
 	}
 	frame_samples++;
 	if (dt > frame_budget * 11 / 10)
 		frame_late = min(frame_late + 1, 8U);
 	else if (frame_late)
 		frame_late--;
+	WRITE_ONCE(frame_fast, frame_budget == 8333333);
 	WRITE_ONCE(frame_until, jiffies + msecs_to_jiffies(50));
-	WRITE_ONCE(frame_level, frame_late >= 5 ? 2 : frame_late >= 2);
+	WRITE_ONCE(frame_level, frame_late >= 5 ? 2 : frame_late >= (frame_budget == 8333333 ? 1 : 2));
 out:
 	raw_spin_unlock_irqrestore(&frame_lock, flags);
 }

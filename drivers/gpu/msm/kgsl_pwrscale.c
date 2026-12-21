@@ -4,6 +4,7 @@
  * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include <linux/elish_frame.h>
 #include <linux/devfreq_cooling.h>
 #include <linux/slab.h>
 #include <linux/msm_kgsl.h>
@@ -190,7 +191,7 @@ void kgsl_pwrscale_update(struct kgsl_device *device)
 		return;
 
 	device->pwrscale.next_governor_call = ktime_add_us(t,
-			KGSL_GOVERNOR_CALL_INTERVAL);
+			elish_fast_frame_active() ? 8000 : KGSL_GOVERNOR_CALL_INTERVAL);
 
 	/* to call srcu_notifier_call_chain() from a kernel thread */
 	if (device->state != KGSL_STATE_SLUMBER)

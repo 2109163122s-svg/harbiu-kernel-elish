@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compile V7 with the existing protections, without building a flash package.
+# Compile V8 with the existing protections, without building a flash package.
 set -euo pipefail
 toolchain="${HOME}/zyc-clang/bin"
 test -x "$toolchain/clang"
@@ -35,11 +35,11 @@ args=(ARCH=arm64 SUBARCH=arm64 O=out "CC=ccache clang" HOSTCC=clang
       CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
       LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip)
 make "${args[@]}" elish_defconfig
-scripts/config --file out/.config -e BBG -d KSU -d KPM -d CFI_PERMISSIVE -d PAGE_REPORTING -d FUSE_BPF
+scripts/config --file out/.config -d SECURITY_SELINUX_AVC_STATS -e BBG -d KSU -d KPM -d CFI_PERMISSIVE -d PAGE_REPORTING -d FUSE_BPF
 make "${args[@]}" olddefconfig
 require_enabled=(
     TCP_CONG_BBR2 F2FS_FS_COMPRESSION MQ_IOSCHED_DEADLINE XIAOMI_MIUI
-    CFI_CLANG SECURITY_SELINUX BBG BLK_CGROUP_IOCOST BLK_CGROUP_IOPRIO RCU_LAZY
+    THINLTO STACKPROTECTOR_STRONG CFI_CLANG SECURITY_SELINUX BBG BLK_CGROUP_IOCOST BLK_CGROUP_IOPRIO RCU_LAZY
     TRANSPARENT_HUGEPAGE TRANSPARENT_HUGEPAGE_MADVISE IOSCHED_BFQ BFQ_GROUP_IOSCHED
     MQ_IOSCHED_KYBER MQ_IOSCHED_ADIOS CRYPTO_ZSTD THP_SWAP MEMCOMP LRU_GEN LRU_GEN_ENABLED
     DAMON DAMON_VADDR DAMON_PADDR DAMON_SYSFS DAMON_RECLAIM DAMON_LRU_SORT
@@ -52,7 +52,7 @@ for feature in "${require_enabled[@]}"; do
     grep -qx "CONFIG_${feature}=y" out/.config || { echo "Missing $feature" >&2; exit 1; }
 done
 grep -qx 'CONFIG_UCLAMP_BUCKETS_COUNT=20' out/.config
-if grep -Eq '^CONFIG_(KSU|KPM|PAGE_REPORTING|CFI_PERMISSIVE)=[ym]$' out/.config; then
+if grep -Eq '^CONFIG_(SECURITY_SELINUX_AVC_STATS|KSU|KPM|PAGE_REPORTING|CFI_PERMISSIVE)=[ym]$' out/.config; then
     echo "Unexpected root, page reporting or permissive CFI configuration" >&2
     exit 1
 fi
@@ -60,21 +60,21 @@ if grep -Eq '^CONFIG_FUSE_BPF=[ym]$' out/.config; then
     echo "FUSE_BPF must stay disabled (breaks /Android/data on FUSE)" >&2
     exit 1
 fi
-make "${args[@]}" -j"$(nproc)" -k net/ipv4/tcp_plb.o net/ipv4/tcp_bbr2.o net/ipv4/sysctl_net_ipv4.o net/ipv4/tcp_ipv4.o fs/f2fs/file.o mm/memory.o mm/filemap.o mm/vmscan.o drivers/android/binder.o block/mq-deadline.o fs/f2fs/segment.o fs/f2fs/sysfs.o fs/f2fs/checkpoint.o fs/proc/task_mmu.o block/blk-iocost.o block/blk-cgroup.o block/blk-core.o \
+make "${args[@]}" -j"$(nproc)" -k drivers/gpu/msm/kgsl_pwrscale.o net/ipv4/tcp_plb.o net/ipv4/tcp_bbr2.o net/ipv4/sysctl_net_ipv4.o net/ipv4/tcp_ipv4.o fs/f2fs/file.o mm/memory.o mm/filemap.o mm/vmscan.o drivers/android/binder.o block/mq-deadline.o fs/f2fs/segment.o fs/f2fs/sysfs.o fs/f2fs/checkpoint.o fs/proc/task_mmu.o block/blk-iocost.o block/blk-cgroup.o block/blk-core.o \
     kernel/rcu/tree.o block/adios.o block/bfq-iosched.o block/kyber-iosched.o fs/fuse/ \
     mm/huge_memory.o mm/khugepaged.o mm/memcomp.o mm/swapfile.o kernel/sched/cpufreq_schedutil.o \
     kernel/sched/cpufreq_rtx_xzr.o kernel/sched/cpufreq_walt.o kernel/sched/walt.o
 make "${args[@]}" -j"$(nproc)"
 test -s out/arch/arm64/boot/Image
-mkdir -p v7-validation
-cp out/arch/arm64/boot/Image v7-validation/Image
-cp out/.config v7-validation/kernel.config
-git rev-parse HEAD > v7-validation/source-commit.txt
-cat > v7-validation/README.txt <<'V7README'
+mkdir -p v8-validation
+cp out/arch/arm64/boot/Image v8-validation/Image
+cp out/.config v8-validation/kernel.config
+git rev-parse HEAD > v8-validation/source-commit.txt
+cat > v8-validation/README.txt <<'V8README'
 Compile-only verification, not a flash package. Image is a raw kernel,
 with no boot image, signing keys, installer, ramdisk or root payload.
 CFI enforcing, SELinux and Baseband Guard retained. No KernelSU added.
-V7README
-(cd v7-validation && sha256sum Image kernel.config source-commit.txt > SHA256SUMS)
+V8README
+(cd v8-validation && sha256sum Image kernel.config source-commit.txt > SHA256SUMS)
 # The already authorized build workflow collects ZIPs. This one contains only build files.
-(cd v7-validation && zip -q -0 "../elish-V7-CI-VERIFICATION-NOT-FLASHABLE.zip" Image kernel.config source-commit.txt SHA256SUMS README.txt)
+(cd v8-validation && zip -q -0 "../elish-V8-CI-VERIFICATION-NOT-FLASHABLE.zip" Image kernel.config source-commit.txt SHA256SUMS README.txt)

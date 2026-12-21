@@ -12,6 +12,7 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include "sched.h"
+#include <linux/elish_frame.h>
 
 #include <linux/sched/cpufreq.h>
 #include <trace/events/power.h>
@@ -659,6 +660,8 @@ static void sugov_walt_adjust(struct sugov_cpu *sg_cpu, unsigned long *util,
 	if (use_pelt())
 		return;
 
+	/* Respect the policy limits and thermal capacity. No persistent boost. */
+	*util = max(*util, elish_frame_floor(sg_cpu->cpu, *max));
 	if (is_rtg_boost)
 		*util = max(*util, sg_policy->rtg_boost_util);
 

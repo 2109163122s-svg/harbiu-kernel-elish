@@ -204,20 +204,37 @@ static int memcomp_decompress_page(struct memcomp_slot *slot, struct page *page)
 	unsigned int len = PAGE_SIZE;
 	int ret = 0;
 
+	void *buf = mc_read_buf;
+	struct crypto_comp *decoder = mc_read_tfm;
+	struct mutex *lock = &mc_read_lock;
+
 	/* A base can stay live across many dependent faults. */
 	WRITE_ONCE(slot->born, jiffies);
 	if (slot->base)
 		WRITE_ONCE(slot->base->born, jiffies);
-	mutex_lock(&mc_read_lock);
+	if (!mutex_trylock(&mc_read_lock)) {
+		if (mc_extra_buf && mutex_trylock(&mc_extra_lock)) {
+			if (!slot->cold_len) {
+				lock = &mc_extra_lock;
+				buf = mc_extra_buf;
+				decoder = mc_extra_tfm;
+			} else {
+				mutex_unlock(&mc_extra_lock);
+				mutex_lock(&mc_read_lock);
+			}
+		} else {
+			mutex_lock(&mc_read_lock);
+		}
+	}
 	if (slot->base)
-		ret = mc_read_piece(slot->base, mc_read_buf);
+		ret = mc_read_piece(slot->base, buf);
 	if (!ret)
-		ret = mc_read_piece(slot, mc_read_buf);
+		ret = mc_read_piece(slot, buf);
 	if (!ret)
-		ret = crypto_comp_decompress(slot->cold_len ? mc_zread : mc_read_tfm,
-					     mc_read_buf, slot->cold_len ?: slot->csize,
+		ret = crypto_comp_decompress(slot->cold_len ? mc_zread : decoder,
+					     buf, slot->cold_len ?: slot->csize,
 					     page_address(page), &len);
-	mutex_unlock(&mc_read_lock);
+	mutex_unlock(lock);
 	return ret ? ret : len == PAGE_SIZE ? 0 : -EIO;
 }
 
@@ -253,6 +270,11 @@ static void mc_repack(struct memcomp_slot *slot)
 	memcpy(src, mc_scratch, len);
 	zs_unmap_object(memcomp_pool, fresh);
 	if (mutex_trylock(&mc_read_lock)) {
+		if (!mutex_trylock(&mc_extra_lock)) {
+			mutex_unlock(&mc_read_lock);
+			zs_free(memcomp_pool, fresh);
+			return;
+		}
 		spin_lock(&slot->payload_lock);
 		if (!slot->shared && slot->handle == old) {
 			slot->handle = fresh;
@@ -261,6 +283,7 @@ static void mc_repack(struct memcomp_slot *slot)
 			fresh = old;
 		}
 		spin_unlock(&slot->payload_lock);
+		mutex_unlock(&mc_extra_lock);
 		mutex_unlock(&mc_read_lock);
 	}
 	zs_free(memcomp_pool, fresh);

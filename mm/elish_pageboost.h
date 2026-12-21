@@ -52,7 +52,8 @@ static void elish_record_miss(struct file *file, pgoff_t index)
 		e->valid = true;
 	}
 	spin_unlock(&pb_lock);
-	if (replay && next < DIV_ROUND_UP(i_size_read(inode), PAGE_SIZE) &&
+	if (replay && next > index && next - index >= file->f_ra.ra_pages &&
+	    next < DIV_ROUND_UP(i_size_read(inode), PAGE_SIZE) &&
 	    global_zone_page_state(NR_FREE_PAGES) > totalram_pages / 16)
 		force_page_cache_readahead(file->f_mapping, file, next,
 					    min_t(unsigned long, 8, file->f_ra.ra_pages));
