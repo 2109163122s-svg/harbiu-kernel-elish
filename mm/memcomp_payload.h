@@ -244,7 +244,6 @@ out:
 
 static int mc_read_piece(struct memcomp_slot *slot, u8 *dst)
 {
-	struct page *p;
 	void *src;
 
 	if (!slot->bytes)
@@ -259,22 +258,7 @@ static int mc_read_piece(struct memcomp_slot *slot, u8 *dst)
 		return 0;
 	}
 	spin_unlock(&slot->payload_lock);
-	/* Backing never changes again while our slot reference is held. */
-	if (!slot->backing)
-		return -EIO;
-	p = shmem_read_mapping_page_gfp(slot->backing->f_mapping, 0, GFP_KERNEL);
-	if (IS_ERR(p))
-		return PTR_ERR(p);
-	lock_page(p);
-	if (p->mapping != slot->backing->f_mapping || !PageUptodate(p)) {
-		unlock_page(p);
-		put_page(p);
-		return -EIO;
-	}
-	memcpy(dst, page_address(p) + slot->index, slot->bytes);
-	unlock_page(p);
-	put_page(p);
-	return 0;
+	return mc_disk_read(slot, dst);
 }
 
 static int memcomp_decompress_page(struct memcomp_slot *slot, struct page *page)
@@ -411,98 +395,4 @@ static void mc_cold_batch(void)
 	}
 }
 
-/* Pack cold compressed payloads into private swap-backed shmem. The normal
- * shmem reclaim path retains swapoff and error handling. No raw swap I/O.
- */
-static void mc_write_batch(struct work_struct *work)
-{
-	static int cursor;
-	static unsigned long reset_at, day_reset;
-	static unsigned int issued;
-	unsigned int limit = READ_ONCE(mc_wb_per_hour);
-	unsigned int daily = READ_ONCE(mc_wb_per_day);
-	struct memcomp_slot *batch[32], *slot;
-	struct file *file;
-	struct page *p;
-	unsigned int n = 0, walked = 0, used = 0, i;
-
-	if (mc_zread)
-		mc_cold_batch();
-	/* The single work item owns both windows. A zero budget disables IO. */
-	if (!day_reset || time_after_eq(jiffies, day_reset)) {
-		day_reset = jiffies + 86400UL * HZ;
-		WRITE_ONCE(mc_wb_today, 0);
-	}
-	if (!READ_ONCE(mc_writeback) || !limit || mc_wb_today >= daily ||
-	    get_nr_swap_pages() < 32 || elish_fast_frame_active())
-		return;
-	if (!reset_at || time_after_eq(jiffies, reset_at)) {
-		reset_at = jiffies + 3600 * HZ;
-		issued = 0;
-	}
-	if (issued >= limit)
-		return;
-	spin_lock(&memcomp_idr_lock);
-	while (walked++ < 256 && n < ARRAY_SIZE(batch)) {
-		slot = idr_get_next(&memcomp_idr, &cursor);
-		if (!slot) {
-			cursor = 0;
-			break;
-		}
-		cursor++;
-		if (time_before(jiffies, READ_ONCE(slot->born) + 30 * HZ) ||
-		    !slot->handle || slot->cold_len || slot->bytes > PAGE_SIZE - used ||
-		    !atomic_inc_not_zero(&slot->refs))
-			continue;
-		batch[n++] = slot;
-		used += slot->bytes;
-	}
-	spin_unlock(&memcomp_idr_lock);
-	if (n < 2 || used < PAGE_SIZE / 2)
-		goto out;
-	file = shmem_kernel_file_setup("memcomp", PAGE_SIZE, VM_NORESERVE);
-	if (IS_ERR(file))
-		goto out;
-	p = shmem_read_mapping_page_gfp(file->f_mapping, 0, GFP_NOWAIT);
-	if (IS_ERR(p)) {
-		fput(file);
-		goto out;
-	}
-	lock_page(p);
-	if (p->mapping != file->f_mapping || !PageUptodate(p)) {
-		unlock_page(p);
-		put_page(p);
-		fput(file);
-		goto out;
-	}
-	used = 0;
-	for (i = 0; i < n; i++) {
-		unsigned long handle;
-		void *src;
-
-		slot = batch[i];
-		spin_lock(&slot->payload_lock);
-		handle = slot->handle;
-		src = zs_map_object(memcomp_pool, handle, ZS_MM_RO);
-		memcpy(page_address(p) + used, src, slot->bytes);
-		zs_unmap_object(memcomp_pool, handle);
-		/* Hold off faults until the packed page is marked dirty. */
-		slot->index = used;
-		slot->backing = get_file(file);
-		slot->handle = 0;
-		spin_unlock(&slot->payload_lock);
-		zs_free(memcomp_pool, handle);
-		atomic64_sub(slot->bytes, &mc_bytes);
-		atomic64_inc(&mc_wb);
-		used += slot->bytes;
-	}
-	issued++;
-	WRITE_ONCE(mc_wb_today, mc_wb_today + 1);
-	set_page_dirty(p);
-	unlock_page(p);
-	put_page(p);
-	fput(file);
-out:
-	for (i = 0; i < n; i++)
-		memcomp_slot_put(batch[i]);
-}
+#include "memcomp_writeback.h"

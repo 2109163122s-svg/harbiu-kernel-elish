@@ -927,6 +927,8 @@ config LUNAR_ZSMALLOC_OPT_X2
 config MEMCOMP
 	bool "Compress reclaimed anonymous pages in memory (memcomp, 4.19 backport)"
 	depends on MMU && 64BIT && CRYPTO && SWAP && SHMEM && !ZRAM && !ZSWAP
+	select CRYPTO_GCM
+	select CRYPTO_AES
 	select ZSMALLOC
 	default n
 	help
@@ -936,7 +938,7 @@ config MEMCOMP
 
 	  This is a reduced backport of nakixii's memcomp RFC v1 to 4.19:
 	  anonymous pages only, synchronous compression and optional cold
-	  batches via shmem. Large folios are not supported.
+	  batches via an optional encrypted backing file. Large folios are not supported.
 	  ZRAM and ZSWAP must be disabled.
 
 	  If unsure, say N.

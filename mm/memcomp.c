@@ -7,7 +7,7 @@
  * storage, a non-swap PTE entry type carrying a token, and a sysfs
  * /sys/kernel/mm/{compressor,stat} interface.
  *
- * Packed cold pages can use swap-backed shmem. No direct block writes,
+ * Packed cold pages use an optional encrypted private file. No raw block writes,
  * asynchronous compression, large folios/THP, memcg source accounting,
  * precise mincore residency.  CONFIG_ZRAM must be disabled: memcomp uses
  * its own PTE entry type and a zsmalloc pool.
@@ -57,7 +57,7 @@ struct memcomp_slot {
 	bool dictionary;
 	bool shared; /* sticky once a delta or duplicate references this payload */
 	struct memcomp_slot *base;
-	struct file *backing;
+	struct mc_extent *extent;
 	pgoff_t index;
 	unsigned long born;
 	spinlock_t payload_lock;
@@ -162,6 +162,8 @@ static bool memcomp_ready __read_mostly;
 static char memcomp_boot_compressor[CRYPTO_MAX_ALG_NAME];
 static char memcomp_active_compressor[CRYPTO_MAX_ALG_NAME];
 
+#include "memcomp_hybrid.h"
+
 static void memcomp_slot_free_rcu(struct rcu_head *head)
 {
 	struct memcomp_slot *slot = container_of(head, struct memcomp_slot, rcu);
@@ -197,8 +199,7 @@ static void memcomp_slot_put(struct memcomp_slot *slot)
 		zs_free(memcomp_pool, slot->handle);
 		atomic64_sub(slot->cold_len ?: slot->bytes, &mc_bytes);
 	}
-	if (slot->backing)
-		fput(slot->backing);
+	mc_extent_put(slot->extent);
 	if (slot->base)
 		memcomp_slot_put(slot->base);
 	atomic64_dec(&mc_live);
@@ -220,7 +221,7 @@ bool memcomp_available(void)
 		(atomic64_read(&mc_live) * sizeof(struct memcomp_slot) >> PAGE_SHIFT);
 	/* Keep cold work reachable even when the user ceiling exceeds RAM. */
 	if (pages >= min(limit, totalram_pages / 8) && current_is_kswapd() &&
-	    (mc_zread || (READ_ONCE(mc_writeback) && get_nr_swap_pages() > 32))) {
+	    (mc_zread || (READ_ONCE(mc_writeback) && READ_ONCE(mc_disk.file) != NULL))) {
 		unsigned long next = READ_ONCE(mc_next_batch);
 
 		if (time_after_eq(jiffies, next) &&
@@ -556,12 +557,18 @@ static ssize_t memcomp_stat_show(struct kobject *kobj,
 	len += scnprintf(buf + len, PAGE_SIZE - len,
 		"dictionary_hits %lld\npoor_gain %lld\nlimit_mb %u\nswap_backing_available %u\n",
 		atomic64_read(&mc_dict_hits), atomic64_read(&mc_poor_gain), READ_ONCE(mc_limit_mb),
-		(unsigned int)(READ_ONCE(mc_writeback) && get_nr_swap_pages() > 32));
+		(unsigned int)(READ_ONCE(mc_writeback) && READ_ONCE(mc_disk.file) != NULL));
 	len += scnprintf(buf + len, PAGE_SIZE - len,
 		"multi_sample_hits %lld\ndictionary_saved_bytes %lld\n"
 		"wb_pages_window %u\nwb_pages_day_limit %u\n",
 		atomic64_read(&mc_rank_hits), atomic64_read(&mc_dict_saved),
 		READ_ONCE(mc_wb_today), READ_ONCE(mc_wb_per_day));
+	len += scnprintf(buf + len, PAGE_SIZE - len,
+		"hybrid_live %d\nhybrid_reads %lld\nhybrid_writes %lld\n"
+		"hybrid_errors %lld\nhybrid_cache_hits %lld\nhybrid_stale %lld\nhybrid_empty %lld\n",
+		atomic_read(&mc_disk.live), atomic64_read(&mc_disk.reads),
+		atomic64_read(&mc_disk.writes), atomic64_read(&mc_disk.errors),
+		atomic64_read(&mc_disk.stale), atomic64_read(&mc_disk.empty));
 	return len;
 }
 
