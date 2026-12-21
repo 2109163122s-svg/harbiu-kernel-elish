@@ -568,7 +568,7 @@ static ssize_t memcomp_stat_show(struct kobject *kobj,
 		"hybrid_errors %lld\nhybrid_cache_hits %lld\nhybrid_stale %lld\nhybrid_empty %lld\n",
 		atomic_read(&mc_disk.live), atomic64_read(&mc_disk.reads),
 		atomic64_read(&mc_disk.writes), atomic64_read(&mc_disk.errors),
-		atomic64_read(&mc_disk.stale), atomic64_read(&mc_disk.empty));
+		atomic64_read(&mc_disk.restored), atomic64_read(&mc_disk.stale), atomic64_read(&mc_disk.empty));
 	return len;
 }
 
