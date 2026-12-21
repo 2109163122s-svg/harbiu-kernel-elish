@@ -58,18 +58,38 @@ drop:
 }
 
 #ifdef MC_LZ4KDS
+/* Rank one base without sorting, allocating, or decompressing losers.
+ * A stale hint is harmless: mc_dictionary validates the actual bytes. */
+static unsigned long mc_rank(const u32 hash[3])
+{
+	unsigned long token[3] = { 0 };
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		u64 entry = READ_ONCE(mc_similar[i][hash[i] & 2047]);
+
+		if ((u32)(entry >> 32) == hash[i])
+			token[i] = (u32)entry;
+	}
+	if (token[1] && token[1] == token[2])
+		return token[1];
+	if (token[0])
+		return token[0];
+	return token[1] ?: token[2];
+}
+
 /* Single-hop dictionary coding, only on background reclaim. Never keep
  * mapped zsmalloc pointers across codec calls or hold a lock during decode. */
 static void mc_dictionary(struct memcomp_slot *slot, struct mc_ctx *ctx,
-			  const void *snapshot, unsigned int bucket)
+			  const void *snapshot, unsigned long token)
 {
 	struct memcomp_slot *base;
 	void *src;
 	int n;
 
-	if (atomic_cmpxchg(&mc_dict_busy, 0, 1))
+	if (!token || atomic_cmpxchg(&mc_dict_busy, 0, 1))
 		return;
-	base = memcomp_slot_get(READ_ONCE(mc_similar[bucket]));
+	base = memcomp_slot_get(token);
 	if (!base || base->base)
 		goto out;
 	spin_lock(&base->payload_lock);
@@ -118,7 +138,9 @@ static int memcomp_store_snapshot(struct page *page, void *snapshot, bool bg)
 	struct memcomp_slot *slot;
 	unsigned int len = mc_capacity, key;
 #ifdef MC_LZ4KDS
-	unsigned int bucket = 0;
+	u32 samples[3];
+	bool sampled = false;
+	int i;
 #endif
 	int ret = -ENOMEM, id;
 	void *dst;
@@ -147,8 +169,11 @@ static int memcomp_store_snapshot(struct page *page, void *snapshot, bool bg)
 #ifdef MC_LZ4KDS
 	if (mc_sddc && bg && !slot->base && len >= 512 &&
 	    !elish_fast_frame_active()) {
-		bucket = jhash(snapshot, 64, 0) & 2047;
-		mc_dictionary(slot, ctx, snapshot, bucket);
+		for (i = 0; i < 3; i++)
+			samples[i] = jhash((const u8 *)snapshot +
+					   i * ((PAGE_SIZE - 64) / 2), 64, 0);
+		sampled = true;
+		mc_dictionary(slot, ctx, snapshot, mc_rank(samples));
 	}
 #endif
 	/* Do not spend nearly a page on low-gain payloads under pressure.
@@ -178,10 +203,18 @@ static int memcomp_store_snapshot(struct page *page, void *snapshot, bool bg)
 		goto fail;
 	atomic64_inc(&mc_live);
 #ifdef MC_LZ4KDS
-	if (slot->dictionary)
+	if (sampled && slot->dictionary) {
+		u64 first = READ_ONCE(mc_similar[0][samples[0] & 2047]);
+
+		if (first != (((u64)samples[0] << 32) | slot->base->token))
+			atomic64_inc(&mc_rank_hits);
 		atomic64_inc(&mc_dict_hits);
-	else if (mc_sddc && bg && !slot->base && len >= 512)
-		WRITE_ONCE(mc_similar[jhash(snapshot, 64, 0) & 2047], (unsigned long)id);
+		atomic64_add(len - slot->bytes, &mc_dict_saved);
+	} else if (sampled && !slot->base) {
+		for (i = 0; i < 3; i++)
+			WRITE_ONCE(mc_similar[i][samples[i] & 2047],
+				   ((u64)samples[i] << 32) | (u32)id);
+	}
 #endif
 	atomic64_add(slot->bytes, &mc_bytes);
 	if (!slot->base)
@@ -384,9 +417,10 @@ static void mc_cold_batch(void)
 static void mc_write_batch(struct work_struct *work)
 {
 	static int cursor;
-	static unsigned long reset_at;
+	static unsigned long reset_at, day_reset;
 	static unsigned int issued;
 	unsigned int limit = READ_ONCE(mc_wb_per_hour);
+	unsigned int daily = READ_ONCE(mc_wb_per_day);
 	struct memcomp_slot *batch[32], *slot;
 	struct file *file;
 	struct page *p;
@@ -394,7 +428,13 @@ static void mc_write_batch(struct work_struct *work)
 
 	if (mc_zread)
 		mc_cold_batch();
-	if (!READ_ONCE(mc_writeback) || !limit || get_nr_swap_pages() < 32)
+	/* The single work item owns both windows. A zero budget disables IO. */
+	if (!day_reset || time_after_eq(jiffies, day_reset)) {
+		day_reset = jiffies + 86400UL * HZ;
+		WRITE_ONCE(mc_wb_today, 0);
+	}
+	if (!READ_ONCE(mc_writeback) || !limit || mc_wb_today >= daily ||
+	    get_nr_swap_pages() < 32 || elish_fast_frame_active())
 		return;
 	if (!reset_at || time_after_eq(jiffies, reset_at)) {
 		reset_at = jiffies + 3600 * HZ;
@@ -457,6 +497,7 @@ static void mc_write_batch(struct work_struct *work)
 		used += slot->bytes;
 	}
 	issued++;
+	WRITE_ONCE(mc_wb_today, mc_wb_today + 1);
 	set_page_dirty(p);
 	unlock_page(p);
 	put_page(p);

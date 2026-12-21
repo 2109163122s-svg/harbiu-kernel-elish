@@ -118,9 +118,13 @@ static struct crypto_comp *memcomp_tfm;
 static const char *memcomp_comp_name;
 static bool mc_bounded_lz4, mc_sddc;
 static unsigned int mc_capacity = PAGE_SIZE;
-static atomic64_t mc_dict_hits;
+static atomic64_t mc_dict_hits, mc_rank_hits, mc_dict_saved;
+static unsigned int mc_wb_per_day = 24 * 1024;
+static unsigned int mc_wb_today;
+module_param_named(memcomp_wb_pages_day, mc_wb_per_day, uint, 0600);
 #ifdef MC_LZ4KDS
-static unsigned long mc_similar[2048];
+/* Each 64-bit publication couples the full sample hash to its token. */
+static u64 mc_similar[3][2048];
 static atomic_t mc_dict_busy = ATOMIC_INIT(0);
 static u8 *mc_pair, *mc_encoded, *mc_restore;
 static void *mc_state;
@@ -553,6 +557,11 @@ static ssize_t memcomp_stat_show(struct kobject *kobj,
 		"dictionary_hits %lld\npoor_gain %lld\nlimit_mb %u\nswap_backing_available %u\n",
 		atomic64_read(&mc_dict_hits), atomic64_read(&mc_poor_gain), READ_ONCE(mc_limit_mb),
 		(unsigned int)(READ_ONCE(mc_writeback) && get_nr_swap_pages() > 32));
+	len += scnprintf(buf + len, PAGE_SIZE - len,
+		"multi_sample_hits %lld\ndictionary_saved_bytes %lld\n"
+		"wb_pages_window %u\nwb_pages_day_limit %u\n",
+		atomic64_read(&mc_rank_hits), atomic64_read(&mc_dict_saved),
+		READ_ONCE(mc_wb_today), READ_ONCE(mc_wb_per_day));
 	return len;
 }
 
