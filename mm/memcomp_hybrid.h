@@ -8,6 +8,7 @@
 #include <linux/sched/mm.h>
 #include <linux/capability.h>
 #include <linux/file.h>
+#include <linux/cred.h>
 #include <linux/bitmap.h>
 #include <linux/mmzone.h>
 
@@ -61,6 +62,7 @@ static int mc_disk_io(struct file *file, struct mc_lane *lane,
 		      const struct mc_extent *e, bool write)
 {
 	loff_t pos = (loff_t)e->block << PAGE_SHIFT;
+	const struct cred *saved;
 	ssize_t n;
 	int ret;
 
@@ -68,10 +70,15 @@ static int mc_disk_io(struct file *file, struct mc_lane *lane,
 		ret = mc_cipher(lane, e, true);
 		if (ret)
 			return ret;
-		n = kernel_write(file, lane->buf, PAGE_SIZE, &pos);
-	} else {
-		n = kernel_read(file, lane->buf, PAGE_SIZE, &pos);
 	}
+	/* Faults originate in unrelated tasks. Only use the opener's credentials
+	 * for this already-pinned private inode, never for pathname lookup. */
+	saved = override_creds(file->f_cred);
+	if (write)
+		n = kernel_write(file, lane->buf, PAGE_SIZE, &pos);
+	else
+		n = kernel_read(file, lane->buf, PAGE_SIZE, &pos);
+	revert_creds(saved);
 	if (n != PAGE_SIZE)
 		return n < 0 ? n : -EIO;
 	return write ? 0 : mc_cipher(lane, e, false);
@@ -139,6 +146,7 @@ static int mc_bind_disk(const char *val, const struct kernel_param *kp)
 	ret = -EINVAL;
 	if (!S_ISREG(inode->i_mode) || inode->i_nlink || (inode->i_mode & 077) ||
 	    !uid_eq(inode->i_uid, GLOBAL_ROOT_UID) ||
+	    !uid_eq(file->f_cred->fsuid, GLOBAL_ROOT_UID) ||
 	    inode->i_sb->s_magic != F2FS_SUPER_MAGIC ||
 	    i_size_read(inode) != (1LL << 30) || inode->i_blocks < (1UL << 21) ||
 	    !(file->f_flags & O_DIRECT) || (file->f_flags & O_APPEND) ||
