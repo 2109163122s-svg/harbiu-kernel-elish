@@ -5,9 +5,9 @@
  * 4.19 backport (reduced scope): order-0 anonymous pages, synchronous
  * compression using the kernel crypto compression API, zsmalloc payload
  * storage, a non-swap PTE entry type carrying a token, and a sysfs
- * /sys/kernel/mm/memcomp/{compressor,stat} interface.
+ * /sys/kernel/mm/{compressor,stat} interface.
  *
- * Not included in this reduced backport: shmem/tmpfs, real-swap writeback,
+ * Packed cold pages can use swap-backed shmem. No direct block writes,
  * asynchronous compression, large folios/THP, memcg source accounting,
  * precise mincore residency.  CONFIG_ZRAM must be disabled: memcomp uses
  * its own PTE entry type and a zsmalloc pool.
@@ -16,6 +16,11 @@
 #define pr_fmt(fmt) "memcomp: " fmt
 
 #include <linux/mm.h>
+#include <linux/vmalloc.h>
+#if defined(CONFIG_LZ4KD_COMPRESS) && defined(CONFIG_LZ4KD_DECOMPRESS) && PAGE_SHIFT == 12
+#include <linux/lz4kd.h>
+#define MC_LZ4KDS
+#endif
 #include <linux/mm_types.h>
 #include <linux/rmap.h>
 #include <linux/swap.h>
@@ -36,7 +41,6 @@
 #include <linux/vmstat.h>
 #include <linux/vm_event_item.h>
 
-#include <linux/shrinker.h>
 #include <linux/shmem_fs.h>
 #include <linux/file.h>
 #include <linux/jhash.h>
@@ -50,6 +54,7 @@ struct memcomp_slot {
 	unsigned long handle;
 	u32 csize, offset, bytes;
 	u16 cold_len;
+	bool dictionary;
 	bool shared; /* sticky once a delta or duplicate references this payload */
 	struct memcomp_slot *base;
 	struct file *backing;
@@ -76,7 +81,7 @@ struct memcomp_restore_arg {
 
 static DEFINE_IDR(memcomp_idr);
 static DEFINE_SPINLOCK(memcomp_idr_lock);
-#define MC_CTXS 5
+#define MC_CTXS 9
 struct mc_ctx {
 	struct crypto_comp *tfm;
 	void *buf;
@@ -93,11 +98,13 @@ static atomic64_t mc_live, mc_bytes, mc_dup, mc_delta, mc_miss, mc_skip, mc_wb;
 static atomic64_t mc_attempt[2], mc_ns[2], mc_fallback[2];
 static unsigned long mc_candidates[256];
 static bool mc_enabled = true, mc_full;
-static unsigned int mc_limit_mb, mc_delay;
+static atomic64_t mc_poor_gain;
+static unsigned int mc_limit_mb = IS_ENABLED(CONFIG_MACH_XIAOMI_ELISH) ? 12288 : 0;
+static unsigned int mc_delay;
 static unsigned long mc_start;
 static unsigned int mc_wb_per_hour = 1024;
 module_param_named(memcomp_wb_pages_hour, mc_wb_per_hour, uint, 0600);
-static bool mc_writeback;
+static bool mc_writeback = IS_ENABLED(CONFIG_MACH_XIAOMI_ELISH);
 module_param_named(memcomp_enabled, mc_enabled, bool, 0600);
 module_param_named(memcomp_limit_mb, mc_limit_mb, uint, 0600);
 module_param_named(memcomp_delay, mc_delay, uint, 0400);
@@ -109,7 +116,15 @@ static struct kmem_cache *memcomp_slot_cache;
 static struct zs_pool *memcomp_pool;
 static struct crypto_comp *memcomp_tfm;
 static const char *memcomp_comp_name;
-static bool mc_bounded_lz4;
+static bool mc_bounded_lz4, mc_sddc;
+static unsigned int mc_capacity = PAGE_SIZE;
+static atomic64_t mc_dict_hits;
+#ifdef MC_LZ4KDS
+static unsigned long mc_similar[2048];
+static atomic_t mc_dict_busy = ATOMIC_INIT(0);
+static u8 *mc_pair, *mc_encoded, *mc_restore;
+static void *mc_state;
+#endif
 static struct crypto_comp *mc_zread, *mc_zwrite, *mc_decode;
 static void *mc_scratch;
 
@@ -194,20 +209,24 @@ bool memcomp_available(void)
 	    time_before(jiffies, mc_start))
 		return false;
 	limit = READ_ONCE(mc_limit_mb);
-	limit = limit ? min(totalram_pages / 2, limit << (20 - PAGE_SHIFT)) :
+	/* A ceiling, never an up-front reservation. Keep arithmetic in pages. */
+	limit = limit ? min_t(u64, (u64)limit << (20 - PAGE_SHIFT), ULONG_MAX) :
 			totalram_pages / 8;
 	pages = zs_get_total_pages(memcomp_pool) +
 		(atomic64_read(&mc_live) * sizeof(struct memcomp_slot) >> PAGE_SHIFT);
-	if (pages >= limit) {
-		WRITE_ONCE(mc_full, true);
-		if ((mc_zread || (READ_ONCE(mc_writeback) && get_nr_swap_pages() > 32)) &&
-		    time_after_eq(jiffies, READ_ONCE(mc_next_batch))) {
-			WRITE_ONCE(mc_next_batch, jiffies + HZ);
+	/* Keep cold work reachable even when the user ceiling exceeds RAM. */
+	if (pages >= min(limit, totalram_pages / 8) && current_is_kswapd() &&
+	    (mc_zread || (READ_ONCE(mc_writeback) && get_nr_swap_pages() > 32))) {
+		unsigned long next = READ_ONCE(mc_next_batch);
+
+		if (time_after_eq(jiffies, next) &&
+		    cmpxchg(&mc_next_batch, next, jiffies + HZ) == next)
 			schedule_work(&mc_work);
-		}
-	} else if (pages < limit - limit / 8) {
-		WRITE_ONCE(mc_full, false);
 	}
+	if (pages >= limit)
+		WRITE_ONCE(mc_full, true);
+	else if (READ_ONCE(mc_full) && pages < limit - limit / 16)
+		WRITE_ONCE(mc_full, false);
 	return !READ_ONCE(mc_full);
 }
 
@@ -489,7 +508,7 @@ unsigned int memcomp_do_swap_page(struct vm_fault *vmf, unsigned long token)
 static ssize_t memcomp_compressor_show(struct kobject *kobj,
 				       struct kobj_attribute *attr, char *buf)
 {
-	return scnprintf(buf, PAGE_SIZE, "%s\n", memcomp_comp_name ?: "none");
+	return scnprintf(buf, PAGE_SIZE, "%s\n", mc_sddc ? "lz4kds" : (memcomp_comp_name ?: "none"));
 }
 
 static ssize_t memcomp_stat_show(struct kobject *kobj,
@@ -530,6 +549,10 @@ static ssize_t memcomp_stat_show(struct kobject *kobj,
 		atomic64_read(&mc_wb), atomic64_read(&mc_attempt[0]), atomic64_read(&mc_ns[0]),
 		atomic64_read(&mc_fallback[0]), atomic64_read(&mc_attempt[1]),
 		atomic64_read(&mc_ns[1]), atomic64_read(&mc_fallback[1]));
+	len += scnprintf(buf + len, PAGE_SIZE - len,
+		"dictionary_hits %lld\npoor_gain %lld\nlimit_mb %u\nswap_backing_available %u\n",
+		atomic64_read(&mc_dict_hits), atomic64_read(&mc_poor_gain), READ_ONCE(mc_limit_mb),
+		(unsigned int)(READ_ONCE(mc_writeback) && get_nr_swap_pages() > 32));
 	return len;
 }
 
@@ -566,6 +589,11 @@ static int __init memcomp_init(void)
 	wanted = memcomp_boot_compressor[0] ?
 		 memcomp_boot_compressor : CONFIG_MEMCOMP_DEFAULT_COMPRESSOR;
 
+#ifdef MC_LZ4KDS
+	mc_sddc = !strcmp(wanted, "lz4kds");
+	if (mc_sddc)
+		wanted = "lz4kd";
+#endif
 	if (!crypto_has_comp(wanted, 0, 0))
 		goto try_fallback;
 
@@ -577,6 +605,7 @@ static int __init memcomp_init(void)
 	}
 
 try_fallback:
+	mc_sddc = false;
 	for (i = 0; i < ARRAY_SIZE(fallbacks); i++) {
 		if (!crypto_has_comp(fallbacks[i], 0, 0))
 			continue;
@@ -616,6 +645,9 @@ got_comp:
 
 	memcomp_comp_name = memcomp_active_compressor;
 	mc_bounded_lz4 = !strcmp(memcomp_comp_name, "lz4");
+	/* LZ4KD checks the worst-case bound before examining the input. */
+	if (!strcmp(memcomp_comp_name, "lz4kd"))
+		mc_capacity = 2 * PAGE_SIZE;
 	mc_read_tfm = crypto_alloc_comp(memcomp_comp_name, 0, 0);
 	mc_read_buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
 	if (IS_ERR(mc_read_tfm) || !mc_read_buf) {
@@ -633,7 +665,20 @@ got_comp:
 			mc_ctx[i].tfm = NULL;
 			break;
 		}
-		mc_ctx[i].buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
+		mc_ctx[i].buf = kmalloc(mc_capacity, GFP_KERNEL);
+		if (!mc_ctx[i].buf) {
+			if (!i) {
+				crypto_free_comp(mc_read_tfm);
+				kfree(mc_read_buf);
+				crypto_free_comp(memcomp_tfm);
+				kmem_cache_destroy(memcomp_slot_cache);
+				zs_destroy_pool(memcomp_pool);
+				return -ENOMEM;
+			}
+			crypto_free_comp(mc_ctx[i].tfm);
+			mc_ctx[i].tfm = NULL;
+			break;
+		}
 	}
 	/* Optional second lane for concurrent faults on non-ZSTD pages. */
 	mc_extra_tfm = crypto_alloc_comp(memcomp_comp_name, 0, 0);
@@ -644,12 +689,27 @@ got_comp:
 	}
 	mc_init_cold();
 	mc_start = jiffies + min(mc_delay, 3600U) * HZ;
-	if (register_shrinker(&mc_shrinker))
-		pr_warn("idle context reclaim unavailable\n");
+	mc_next_batch = jiffies;
+#ifdef MC_LZ4KDS
+	if (mc_sddc) {
+		mc_state = vzalloc(lz4kd_encode_state_bytes_min());
+		mc_pair = kmalloc(2 * PAGE_SIZE, GFP_KERNEL);
+		mc_encoded = kmalloc(2 * PAGE_SIZE, GFP_KERNEL);
+		mc_restore = kmalloc(2 * PAGE_SIZE, GFP_KERNEL);
+		if (!mc_state || !mc_pair || !mc_encoded || !mc_restore) {
+			mc_sddc = false;
+			vfree(mc_state);
+			kfree(mc_pair);
+			kfree(mc_encoded);
+			kfree(mc_restore);
+			pr_warn("SDDC scratch unavailable, using lz4kd\n");
+		}
+	}
+#endif
 
 	if (!sysfs_create_group(mm_kobj, &memcomp_attr_group))
 		pr_info("initialized with compressor %s\n",
-			memcomp_active_compressor);
+			mc_sddc ? "lz4kds" : memcomp_active_compressor);
 	else
 		pr_warn("initialized with compressor %s, sysfs group failed\n",
 			memcomp_active_compressor);

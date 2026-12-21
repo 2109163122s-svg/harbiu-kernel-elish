@@ -1,55 +1,18 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /* Private to memcomp.c. Only full immutable payloads can serve as bases. */
-static unsigned long mc_count(struct shrinker *s, struct shrink_control *sc)
-{
-	unsigned long n = 0;
-	int i;
-
-	for (i = 1; i < MC_CTXS; i++)
-		if (!atomic_read(&mc_ctx[i].busy) && READ_ONCE(mc_ctx[i].buf))
-			n++;
-	return n;
-}
-
-static unsigned long mc_scan(struct shrinker *s, struct shrink_control *sc)
-{
-	unsigned long n = 0;
-	int i;
-
-	for (i = 1; i < MC_CTXS && n < sc->nr_to_scan; i++) {
-		if (atomic_cmpxchg(&mc_ctx[i].busy, 0, 1))
-			continue;
-		if (mc_ctx[i].buf) {
-			kfree(mc_ctx[i].buf);
-			mc_ctx[i].buf = NULL;
-			n++;
-		}
-		atomic_set_release(&mc_ctx[i].busy, 0);
-	}
-	return n;
-}
-
-static struct shrinker mc_shrinker = {
-	.count_objects = mc_count,
-	.scan_objects = mc_scan,
-	.seeks = DEFAULT_SEEKS,
-};
-
+/* Reclaim cannot reliably allocate an order-1 scratch buffer. Keep
+ * bounded workspaces resident and distribute direct faults across CPUs. */
 static struct mc_ctx *mc_claim(bool bg)
 {
-	int i;
+	unsigned int i, first = bg ? 1 : raw_smp_processor_id() % (MC_CTXS - 1) + 1;
 
-	/* Prefer the reserve for direct reclaim, but tolerate partial init. */
-	for (i = bg && mc_ctx[1].tfm ? 1 : 0; i < MC_CTXS; i++) {
-		struct mc_ctx *ctx = &mc_ctx[i];
+	for (i = 0; i < MC_CTXS; i++) {
+		unsigned int idx = i == MC_CTXS - 1 ? 0 :
+			1 + (first - 1 + i) % (MC_CTXS - 1);
+		struct mc_ctx *ctx = &mc_ctx[idx];
 
-		if (!ctx->tfm || atomic_cmpxchg(&ctx->busy, 0, 1))
-			continue;
-		if (!ctx->buf)
-			ctx->buf = kmalloc(PAGE_SIZE, GFP_NOWAIT);
-		if (ctx->buf)
+		if (ctx->buf && !atomic_cmpxchg(&ctx->busy, 0, 1))
 			return ctx;
-		atomic_set_release(&ctx->busy, 0);
 	}
 	atomic64_inc(&mc_miss);
 	return NULL;
@@ -94,11 +57,69 @@ drop:
 	memcomp_slot_put(base);
 }
 
+#ifdef MC_LZ4KDS
+/* Single-hop dictionary coding, only on background reclaim. Never keep
+ * mapped zsmalloc pointers across codec calls or hold a lock during decode. */
+static void mc_dictionary(struct memcomp_slot *slot, struct mc_ctx *ctx,
+			  const void *snapshot, unsigned int bucket)
+{
+	struct memcomp_slot *base;
+	void *src;
+	int n;
+
+	if (atomic_cmpxchg(&mc_dict_busy, 0, 1))
+		return;
+	base = memcomp_slot_get(READ_ONCE(mc_similar[bucket]));
+	if (!base || base->base)
+		goto out;
+	spin_lock(&base->payload_lock);
+	if (!base->handle || base->cold_len) {
+		spin_unlock(&base->payload_lock);
+		goto out;
+	}
+	src = zs_map_object(memcomp_pool, base->handle, ZS_MM_RO);
+	memcpy(mc_encoded, src, base->bytes);
+	zs_unmap_object(memcomp_pool, base->handle);
+	spin_unlock(&base->payload_lock);
+	if (lz4kd_decode(mc_encoded, mc_pair, base->bytes, PAGE_SIZE) != PAGE_SIZE)
+		goto out;
+	memcpy(mc_pair + PAGE_SIZE, snapshot, PAGE_SIZE);
+	n = lz4kd_encode_delta(mc_state, mc_pair, mc_pair + PAGE_SIZE,
+				mc_encoded, PAGE_SIZE, 2 * PAGE_SIZE, 0);
+	if (n <= 0 || n + 128 >= slot->bytes)
+		goto out;
+	/* Validate before publishing a dependent page. */
+	memset(mc_pair + PAGE_SIZE, 0, PAGE_SIZE);
+	if (lz4kd_decode_delta(mc_encoded, mc_pair, mc_pair + PAGE_SIZE,
+				n, PAGE_SIZE) != PAGE_SIZE ||
+	    memcmp(snapshot, mc_pair + PAGE_SIZE, PAGE_SIZE))
+		goto out;
+	spin_lock(&base->payload_lock);
+	if (base->cold_len || !base->handle) {
+		spin_unlock(&base->payload_lock);
+		goto out;
+	}
+	base->shared = true;
+	spin_unlock(&base->payload_lock);
+	memcpy(ctx->buf, mc_encoded, n);
+	slot->dictionary = true;
+	slot->bytes = n;
+	slot->base = base;
+	base = NULL;
+out:
+	memcomp_slot_put(base);
+	atomic_set_release(&mc_dict_busy, 0);
+}
+#endif
+
 static int memcomp_store_snapshot(struct page *page, void *snapshot, bool bg)
 {
 	struct mc_ctx *ctx = mc_claim(bg);
 	struct memcomp_slot *slot;
-	unsigned int len = PAGE_SIZE, key;
+	unsigned int len = mc_capacity, key;
+#ifdef MC_LZ4KDS
+	unsigned int bucket = 0;
+#endif
 	int ret = -ENOMEM, id;
 	void *dst;
 
@@ -123,6 +144,21 @@ static int memcomp_store_snapshot(struct page *page, void *snapshot, bool bg)
 	atomic_set(&slot->refs, 1);
 	key = jhash(ctx->buf, min(len, 12U), len) & 255;
 	mc_share(slot, key, ctx->buf);
+#ifdef MC_LZ4KDS
+	if (mc_sddc && bg && !slot->base && len >= 512 &&
+	    !elish_fast_frame_active()) {
+		bucket = jhash(snapshot, 64, 0) & 2047;
+		mc_dictionary(slot, ctx, snapshot, bucket);
+	}
+#endif
+	/* Do not spend nearly a page on low-gain payloads under pressure.
+	 * Exact and delta shares have already reduced bytes at this point. */
+	if (slot->bytes > 3 * PAGE_SIZE / 4 &&
+	    zs_get_total_pages(memcomp_pool) >= totalram_pages / 4) {
+		atomic64_inc(&mc_poor_gain);
+		ret = -E2BIG;
+		goto fail;
+	}
 	if (slot->bytes) {
 		slot->handle = zs_malloc(memcomp_pool, slot->bytes, GFP_NOWAIT);
 		if (!slot->handle)
@@ -141,6 +177,12 @@ static int memcomp_store_snapshot(struct page *page, void *snapshot, bool bg)
 	if (id <= 0)
 		goto fail;
 	atomic64_inc(&mc_live);
+#ifdef MC_LZ4KDS
+	if (slot->dictionary)
+		atomic64_inc(&mc_dict_hits);
+	else if (mc_sddc && bg && !slot->base && len >= 512)
+		WRITE_ONCE(mc_similar[jhash(snapshot, 64, 0) & 2047], (unsigned long)id);
+#endif
 	atomic64_add(slot->bytes, &mc_bytes);
 	if (!slot->base)
 		WRITE_ONCE(mc_candidates[key], (unsigned long)id);
@@ -216,7 +258,7 @@ static int memcomp_decompress_page(struct memcomp_slot *slot, struct page *page)
 	if (slot->base)
 		WRITE_ONCE(slot->base->born, jiffies);
 	if (!mutex_trylock(&mc_read_lock)) {
-		if (mc_extra_buf && mutex_trylock(&mc_extra_lock)) {
+		if (!slot->dictionary && mc_extra_buf && mutex_trylock(&mc_extra_lock)) {
 			if (!slot->cold_len) {
 				lock = &mc_extra_lock;
 				buf = mc_extra_buf;
@@ -231,6 +273,21 @@ static int memcomp_decompress_page(struct memcomp_slot *slot, struct page *page)
 	}
 	if (slot->base)
 		ret = mc_read_piece(slot->base, buf);
+#ifdef MC_LZ4KDS
+	if (!ret && slot->dictionary) {
+		if (lz4kd_decode(buf, mc_restore, slot->base->bytes, PAGE_SIZE) != PAGE_SIZE)
+			ret = -EIO;
+		else
+			ret = mc_read_piece(slot, buf);
+		if (!ret && lz4kd_decode_delta(buf, mc_restore, mc_restore + PAGE_SIZE,
+					       slot->bytes, PAGE_SIZE) != PAGE_SIZE)
+			ret = -EIO;
+		if (!ret)
+			memcpy(page_address(page), mc_restore + PAGE_SIZE, PAGE_SIZE);
+		mutex_unlock(lock);
+		return ret;
+	}
+#endif
 	if (!ret)
 		ret = mc_read_piece(slot, buf);
 	if (!ret)
