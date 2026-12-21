@@ -656,7 +656,7 @@ module_param(frame_target, uint, 0644);
 static DEFINE_RAW_SPINLOCK(frame_lock);
 static pid_t frame_owner;
 static u64 frame_last, frame_ema, frame_budget;
-static unsigned int fast_samples, slow_samples;
+static unsigned int fast_samples, slow_samples, mid_samples;
 static unsigned int frame_late, frame_samples, frame_level;
 static unsigned long frame_until;
 static bool frame_fast;
@@ -680,10 +680,10 @@ void elish_frame_submit(void)
 	raw_spin_lock_irqsave(&frame_lock, flags);
 	now = ktime_get_ns();
 	dt = now - frame_last;
-	if (owner != frame_owner || dt > 250 * NSEC_PER_MSEC) {
+	if (owner != frame_owner || dt > 64 * NSEC_PER_MSEC) {
 		WRITE_ONCE(frame_owner, owner);
 		frame_last = now;
-		slow_samples = fast_samples = frame_samples = frame_late = 0;
+		mid_samples = slow_samples = fast_samples = frame_samples = frame_late = 0;
 		frame_ema = frame_budget = 0;
 		WRITE_ONCE(frame_fast, false);
 		WRITE_ONCE(frame_level, 0);
@@ -703,7 +703,13 @@ void elish_frame_submit(void)
 		/* Avoid treating a sustained 60 Hz transition as missed 120 Hz frames. */
 		slow_samples = dt >= 15500000 && dt <= 17800000 ?
 				min(slow_samples + 1, 3U) : 0;
-		if (slow_samples == 3 && frame_budget == 8333333) {
+		/* Retire the 120 Hz floor promptly on a stable 90 Hz stream. */
+		mid_samples = dt >= 10500000 && dt <= 11700000 ?
+				min(mid_samples + 1, 4U) : 0;
+		if (mid_samples == 4 && frame_budget == 8333333) {
+			frame_budget = 11111111;
+			frame_samples = frame_late = 0;
+		} else if (slow_samples == 3 && frame_budget == 8333333) {
 			frame_budget = 16666667;
 			frame_samples = frame_late = 0;
 		} else if (fast_samples == 2 && frame_budget != 8333333) {
@@ -727,7 +733,13 @@ void elish_frame_submit(void)
 		frame_late--;
 	WRITE_ONCE(frame_fast, frame_budget == 8333333);
 	WRITE_ONCE(frame_until, jiffies + msecs_to_jiffies(50));
-	WRITE_ONCE(frame_level, frame_late >= 5 ? 2 : frame_late >= (frame_budget == 8333333 ? 1 : 2));
+	/* Recover after repeated late 120 Hz frames.
+	 * A single spike retains the normal, lower floor. */
+	if (frame_budget == 8333333)
+		WRITE_ONCE(frame_level, frame_late >= 5 ||
+			   (frame_late >= 3 && dt >= 14000000 && (dt < 15500000 || dt > 17800000)) ? 2 : !!frame_late);
+	else
+		WRITE_ONCE(frame_level, frame_late >= 5 ? 2 : frame_late >= 2);
 out:
 	raw_spin_unlock_irqrestore(&frame_lock, flags);
 }
